@@ -12,8 +12,10 @@ import ProjectsPage from "./ProjectsPage";
 import GamesPage from "./GamesPage";
 import PacksPage from "./PacksPage";
 import TranslatePage from "./TranslatePage";
+import BranchPage from "./BranchPage";
 
 // Which page to show comes from the address: #/generate, #/board, #/projects,
+// #/branch (or #/branch/<canvas id> to open one canvas, FRG-122),
 // #/games (or #/games/<game id> to open one game, FRG-67), #/packs (or #/packs/<pack id>, FRG-78), #/translate (FRG-92),
 // #/gallery (or #/gallery/<job id> to open one job), or the Chat page, which is the home page:
 // #/, #/chat, or #/chat/<conversation id> (FRG-46).
@@ -26,6 +28,7 @@ function currentPage(): Page {
   if (hash === "#/games" || hash.startsWith("#/games/")) return "games";
   if (hash === "#/packs" || hash.startsWith("#/packs/")) return "packs";
   if (hash === "#/translate") return "translate";
+  if (hash === "#/branch" || hash.startsWith("#/branch/")) return "branch";
   if (hash === "#/gallery" || hash.startsWith("#/gallery/")) return "gallery";
   return "chat";
 }
@@ -33,6 +36,11 @@ function currentPage(): Page {
 // The conversation id in #/chat/<id>, or null.
 function chatConversationId(): string | null {
   return window.location.hash.match(/^#\/chat\/(.+)$/)?.[1] ?? null;
+}
+
+// The canvas id in #/branch/<canvas id>, or null (FRG-122).
+function branchCanvasId(): string | null {
+  return window.location.hash.match(/^#\/branch\/(.+)$/)?.[1] ?? null;
 }
 
 // The game id in #/games/<game id>, or null (FRG-67).
@@ -92,6 +100,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState(chatConversationId);
   const [openGameId, setOpenGameId] = useState(gameId);
   const [openPackId, setOpenPackId] = useState(packId);
+  const [openCanvasId, setOpenCanvasId] = useState(branchCanvasId);
   // The projects for the picker, and the current one (FRG-41). project is undefined while loading,
   // and null if the projects could not be loaded (MongoDB offline): then pages work without a project.
   const [projects, setProjects] = useState<Project[]>([]);
@@ -141,6 +150,7 @@ export default function App() {
       setConversationId(chatConversationId());
       setOpenGameId(gameId());
       setOpenPackId(packId());
+      setOpenCanvasId(branchCanvasId());
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -298,6 +308,8 @@ export default function App() {
         <GamesPage gameId={openGameId} />
       ) : page === "packs" ? (
         <PacksPage packId={openPackId} />
+      ) : page === "branch" ? (
+        <BranchPage project={project} canvasId={openCanvasId} />
       ) : page === "translate" ? (
         <TranslatePage />
       ) : page === "projects" ? (
