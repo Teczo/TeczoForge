@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import { GitBranch, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ChevronDown, GitBranch, Maximize, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { Project } from "./App";
 import { askConfirm, askText } from "./dialogs";
 import { Badge, btn, FIELD, ICON, ICON_BUTTON, Loading, Notice } from "./ui";
@@ -86,6 +86,15 @@ export default function BranchPage({ project, canvasId }: BranchPageProps) {
   const projectId = project === undefined ? undefined : (project?.id ?? null);
   const [canvases, setCanvases] = useState<CanvasSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  // The two models and whether each can be used now. Once, when the page opens.
+  const [models, setModels] = useState<BranchModel[] | null>(null);
+
+  useEffect(() => {
+    fetch("/api/branch/models")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => setModels(body?.models ?? null))
+      .catch(() => setModels(null));
+  }, []);
 
   // The canvas list of the current project.
   const loadList = useCallback(async () => {
@@ -195,7 +204,7 @@ export default function BranchPage({ project, canvasId }: BranchPageProps) {
       {/* Right: the open canvas. */}
       <div className="relative min-w-0 flex-1">
         {canvasId ? (
-          <CanvasView key={canvasId} canvasId={canvasId} onChanged={loadList} />
+          <CanvasView key={canvasId} canvasId={canvasId} models={models} onChanged={loadList} />
         ) : (
           <div className="flex h-full items-center justify-center p-8">
             <div className="max-w-sm text-center">
@@ -220,7 +229,7 @@ export default function BranchPage({ project, canvasId }: BranchPageProps) {
 
 // ---- One open canvas ----
 
-function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () => void }) {
+function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models: BranchModel[] | null; onChanged: () => void }) {
   const [canvas, setCanvas] = useState<CanvasData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -232,6 +241,8 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
   const [rootText, setRootText] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
   const areaRef = useRef<HTMLDivElement>(null);
+  // The size of the canvas area on the screen, for the mini-map.
+  const [areaSize, setAreaSize] = useState({ width: 0, height: 0 });
   const viewRef = useRef(view);
   viewRef.current = view;
   // What a pointer drag is doing now: moving the whole canvas, or one node.
@@ -278,11 +289,14 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
     const top = Math.min(...list.map((n) => n.y));
     const right = Math.max(...list.map((n) => n.x + NODE_WIDTH));
     const bottom = Math.max(...list.map((n) => n.y + (heights[n.id] ?? DEFAULT_HEIGHT)));
-    const padding = 48;
-    const zoom = clampZoom(Math.min(1, (area.clientWidth - padding * 2) / (right - left), (area.clientHeight - padding * 2) / (bottom - top)));
+    const padding = 32;
+    const toolbar = 56; // Room for the model dropdown and Fit to view at the top.
+    const width = area.clientWidth - padding * 2;
+    const height = area.clientHeight - padding * 2 - toolbar;
+    const zoom = clampZoom(Math.min(1, width / (right - left), height / (bottom - top)));
     setView({
       x: area.clientWidth / 2 - ((left + right) / 2) * zoom,
-      y: area.clientHeight / 2 - ((top + bottom) / 2) * zoom,
+      y: toolbar + padding + height / 2 - ((top + bottom) / 2) * zoom,
       zoom,
     });
   }
@@ -307,6 +321,14 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
     area.addEventListener("wheel", onWheel, { passive: false });
     return () => area.removeEventListener("wheel", onWheel);
   }, [canvas !== null]);
+
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const observer = new ResizeObserver(() => setAreaSize({ width: area.clientWidth, height: area.clientHeight }));
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
 
   // ---- Pan and drag ----
 
@@ -342,8 +364,38 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
     setCanvas((c) => c && { ...c, nodes: c.nodes.map((n) => (n.id === drag.id ? { ...n, x, y } : n)) });
   }
 
+  // A node was dragged: save its new place, so it is still there after a reload.
   function onPointerUp() {
+    const drag = dragRef.current;
     dragRef.current = null;
+    if (drag?.kind !== "node" || !drag.moved) return;
+    const node = canvas?.nodes.find((n) => n.id === drag.id);
+    if (!node) return;
+    fetch(`/api/branch/nodes/${node.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ x: node.x, y: node.y }),
+    })
+      .then(async (response) => {
+        if (!response.ok) setNotice(`The new place was not saved. ${await errorOf(response)}`);
+      })
+      .catch(() => setNotice("The new place was not saved. The backend cannot be reached."));
+  }
+
+  // The model dropdown: new nodes use this model. The canvas remembers it.
+  async function chooseModel(model: ModelId) {
+    if (!canvas) return;
+    const before = canvas.model;
+    setCanvas({ ...canvas, model });
+    const response = await fetch(`/api/branch/canvases/${canvas.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    }).catch(() => null);
+    if (!response?.ok) {
+      setCanvas((c) => c && { ...c, model: before });
+      setNotice(response ? await errorOf(response) : "The backend cannot be reached.");
+    }
   }
 
   // ---- Asking ----
@@ -430,6 +482,7 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
   };
   const pendingParent = pending?.parentId ? byId.get(pending.parentId) : undefined;
   const empty = canvas !== null && nodes.length === 0 && pending === null;
+  const chosen = models?.find((m) => m.id === canvas?.model);
 
   return (
     <div
@@ -438,6 +491,12 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      // The browser scrolls a hidden-overflow box to show a focused field. The canvas moves with
+      // the view instead, so the area itself always stays at the top left.
+      onScroll={(event) => {
+        event.currentTarget.scrollTop = 0;
+        event.currentTarget.scrollLeft = 0;
+      }}
       className="relative h-full w-full touch-none overflow-hidden bg-page select-none"
       style={{
         cursor: dragRef.current?.kind === "pan" ? "grabbing" : "default",
@@ -508,17 +567,60 @@ function CanvasView({ canvasId, onChanged }: { canvasId: string; onChanged: () =
         </div>
       )}
 
-      {/* Messages on top of the canvas. */}
-      {notice && (
-        <div className="absolute top-3 left-1/2 z-10 w-full max-w-lg -translate-x-1/2 px-3" onPointerDown={(event) => event.stopPropagation()}>
-          <Notice tone="warning" className="flex items-start gap-2 shadow-float">
-            <span className="min-w-0 flex-1">{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} title="Close" aria-label="Close" className={`${ICON_BUTTON} -m-1 text-inherit`}>
-              <X size={14} strokeWidth={1.5} />
+      {/* Top left: the model for new nodes, and Fit to view. */}
+      {canvas && (
+        <div className="absolute top-3 left-3 z-10 flex flex-col items-start gap-2" onPointerDown={(event) => event.stopPropagation()}>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <select
+                aria-label="Model"
+                value={canvas.model}
+                onChange={(event) => chooseModel(event.target.value as ModelId)}
+                disabled={asking || models === null}
+                title={chosen?.ready === false ? chosen.problem : "The model that answers new questions"}
+                className="h-8 max-w-[14rem] cursor-pointer appearance-none truncate rounded-full border border-line bg-card pr-7 pl-3 text-xs text-ink-2 shadow-soft outline-none hover:border-line-strong focus:border-accent focus:ring-3 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {(models ?? [{ id: canvas.model, label: canvas.model === "qwen" ? "Qwen" : "Claude", ready: true }]).map((m) => (
+                  <option key={m.id} value={m.id} disabled={!m.ready} title={m.ready ? undefined : m.problem}>
+                    {m.id === "qwen" ? `${m.label} (local)` : `Claude (${m.label})`}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />
+            </div>
+            <button type="button" onClick={() => centerOn(nodes)} disabled={nodes.length === 0} className={`${btn("secondary", "sm", true)} shadow-soft`} title="Show all nodes">
+              <Maximize size={14} strokeWidth={1.5} />
+              Fit to view
             </button>
-          </Notice>
+          </div>
+          {chosen && !chosen.ready && (
+            <Notice tone="warning" className="max-w-sm text-[13px]">
+              {chosen.id === "qwen" ? "Qwen" : "Claude"} cannot be used now. {chosen.problem} Pick the other model in the list to go on.
+            </Notice>
+          )}
+          {/* A message about the last action, for example why a question was not answered. */}
+          {notice && (
+            <Notice tone="danger" className="flex max-w-sm items-start gap-2 text-[13px]">
+              <span className="min-w-0 flex-1">{notice}</span>
+              <button type="button" onClick={() => setNotice(null)} title="Close" aria-label="Close" className={`${ICON_BUTTON} -m-1 text-inherit`}>
+                <X size={14} strokeWidth={1.5} />
+              </button>
+            </Notice>
+          )}
         </div>
       )}
+
+      {/* Bottom right: the mini-map. */}
+      {nodes.length > 0 && areaSize.width > 0 && (
+        <MiniMap
+          nodes={nodes}
+          heightOf={heightOf}
+          view={view}
+          areaSize={areaSize}
+          onJump={(wx, wy) => setView((v) => ({ ...v, x: areaSize.width / 2 - wx * v.zoom, y: areaSize.height / 2 - wy * v.zoom }))}
+        />
+      )}
+
     </div>
   );
 }
@@ -566,6 +668,21 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
       )}
       {node.note && <div className="mt-2 text-xs text-ink-3">{node.note}</div>}
       {node.error && <div className="mt-2 text-xs text-danger">{node.error}</div>}
+      {node.status !== "streaming" && node.suggestions.length > 0 && (
+        <div className="mt-3 flex flex-col items-start gap-1.5">
+          {node.suggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              onClick={() => onBranch(suggestion)}
+              disabled={!canBranch}
+              className="max-w-full cursor-pointer rounded-xl border border-line bg-card px-2.5 py-1 text-left text-xs text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+      )}
       {node.status !== "streaming" && (
         <div className="mt-3 flex justify-end">
           <button type="button" onClick={() => onBranch("")} disabled={!canBranch} className={btn("ghost", "xs")}>
@@ -627,5 +744,74 @@ function QuestionBox({ value, onChange, onSubmit, onCancel, disabled, placeholde
         </button>
       </div>
     </form>
+  );
+}
+
+// ---- The mini-map ----
+
+const MAP_WIDTH = 180;
+const MAP_HEIGHT = 120;
+
+type MiniMapProps = {
+  nodes: BranchNode[];
+  heightOf: (id: string) => number;
+  view: View;
+  areaSize: { width: number; height: number };
+  onJump: (worldX: number, worldY: number) => void; // Center the view on this world point.
+};
+
+// A small picture of the whole canvas: a box per node, and a frame for the part on the screen.
+// A click (or a drag) on it moves the view there.
+function MiniMap({ nodes, heightOf, view, areaSize, onJump }: MiniMapProps) {
+  // The part of the world on the screen now.
+  const seen = { left: -view.x / view.zoom, top: -view.y / view.zoom, width: areaSize.width / view.zoom, height: areaSize.height / view.zoom };
+  const left = Math.min(seen.left, ...nodes.map((n) => n.x));
+  const top = Math.min(seen.top, ...nodes.map((n) => n.y));
+  const right = Math.max(seen.left + seen.width, ...nodes.map((n) => n.x + NODE_WIDTH));
+  const bottom = Math.max(seen.top + seen.height, ...nodes.map((n) => n.y + heightOf(n.id)));
+  const scale = Math.min(MAP_WIDTH / (right - left), MAP_HEIGHT / (bottom - top));
+  // Center the drawing inside the mini-map.
+  const offsetX = (MAP_WIDTH - (right - left) * scale) / 2;
+  const offsetY = (MAP_HEIGHT - (bottom - top) * scale) / 2;
+  const toMap = (x: number, y: number) => ({ x: offsetX + (x - left) * scale, y: offsetY + (y - top) * scale });
+
+  function jump(event: ReactPointerEvent<SVGSVGElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    onJump(left + (event.clientX - rect.left - offsetX) / scale, top + (event.clientY - rect.top - offsetY) / scale);
+  }
+
+  const frame = toMap(seen.left, seen.top);
+  return (
+    <div className="absolute right-3 bottom-3 z-10 rounded-xl border border-line bg-card p-1.5 shadow-soft" onPointerDown={(event) => event.stopPropagation()}>
+      <svg
+        width={MAP_WIDTH}
+        height={MAP_HEIGHT}
+        className="block cursor-pointer"
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          jump(event);
+        }}
+        onPointerMove={(event) => {
+          if (event.buttons === 1) jump(event);
+        }}
+        aria-label="Mini-map: click to move the view"
+      >
+        {nodes.map((n) => {
+          const corner = toMap(n.x, n.y);
+          return (
+            <rect
+              key={n.id}
+              x={corner.x}
+              y={corner.y}
+              width={Math.max(2, NODE_WIDTH * scale)}
+              height={Math.max(2, heightOf(n.id) * scale)}
+              rx={2}
+              className={n.status === "error" ? "fill-danger-line" : "fill-line-strong"}
+            />
+          );
+        })}
+        <rect x={frame.x} y={frame.y} width={seen.width * scale} height={seen.height * scale} rx={3} className="fill-accent-soft stroke-accent" strokeWidth={1} />
+      </svg>
+    </div>
   );
 }
