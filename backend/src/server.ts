@@ -34,6 +34,16 @@ import { createChainHandler } from "./chain.js";
 import { extendHandler, sendToHandler, usedInHandler } from "./sendTo.js";
 import { listPresets } from "./presets.js";
 import { createProjectHandler, listProjectsHandler, updateProjectHandler } from "./projects.js";
+import {
+  addNodeHandler,
+  branchModelsHandler,
+  createCanvasHandler,
+  deleteCanvasHandler,
+  getCanvasHandler,
+  listCanvasesHandler,
+  moveNodeHandler,
+  updateCanvasHandler,
+} from "./branch.js";
 import { AUDIO_TYPES, IMAGE_TYPES, MAX_UPLOAD_BYTES, uploadAudioHandler, uploadHandler, useOutputHandler } from "./upload.js";
 import { MAX_THUMBNAIL_BYTES, saveThumbnailHandler, THUMBNAILS_DIR } from "./thumbnails.js";
 import { checkSessionSecret, loginHandler, logoutHandler, meHandler, requireLogin } from "./auth.js";
@@ -274,6 +284,16 @@ app.post("/api/chat/:conversationId/messages", express.json(), sendMessageHandle
 // Run the newest reply again with another model, and pick which answer the chat goes on with (FRG-117).
 app.post("/api/chat/:conversationId/rerun", express.json(), rerunHandler);
 app.patch("/api/chat/conversations/:id/chosen", express.json(), chooseAnswerHandler);
+
+// The Branch canvas (FRG-122, see branch.ts): a chat on a canvas, each question and answer is a node.
+app.get("/api/branch/models", branchModelsHandler);
+app.get("/api/branch/canvases", listCanvasesHandler);
+app.post("/api/branch/canvases", express.json(), createCanvasHandler);
+app.get("/api/branch/canvases/:id", getCanvasHandler);
+app.patch("/api/branch/canvases/:id", express.json(), updateCanvasHandler);
+app.delete("/api/branch/canvases/:id", deleteCanvasHandler);
+app.post("/api/branch/canvases/:id/nodes", express.json(), addNodeHandler);
+app.patch("/api/branch/nodes/:id", express.json(), moveNodeHandler);
 
 // Serve finished files from data/outputs, each ending with its own content type (FRG-29).
 app.use(
