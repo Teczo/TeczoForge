@@ -1,0 +1,639 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type { Request, Response } from "express";
+import type { Collection } from "mongodb";
+import { HttpError } from "./httpError.js";
+import { getBranchCanvasesCollection, getBranchNodesCollection, getChatUsageCollection } from "./db.js";
+import type { BranchCanvas, BranchNode, ChatMessage, ChatUsage } from "./db.js";
+import { checkProjectId } from "./projects.js";
+import { CLAUDE_MODEL, claudeClient as client, claudeErrorMessage, fallbackOptions, NOT_SET_UP_MESSAGE, safeLogText } from "./claudeClient.js";
+import { LOCAL_IDLE_MINUTES, LOCAL_LABEL, localChatProblem, localErrorMessage, localHistory, streamLocalReply } from "./localChatClient.js";
+import type { LocalMessage } from "./localChatClient.js";
+import { localModelUsers, releaseLocalModel, takeLocalModel } from "./localModel.js";
+
+// The Branch canvas (FRG-122, ticket: docs/tickets/FRG-122_Branch_canvas_tickets.md).
+// A chat on a big canvas: each question and answer is one node. From any node the user can ask a
+// follow-up, which makes a child node. The model only sees the path from the first node down to the
+// node it answers. It never sees the other branches.
+// Two models: "qwen" (the local model in llama-server, the default) and "claude" (the Claude API).
+// If Qwen cannot be used, the page gets a clear message. It never switches to Claude by itself.
+// Canvases and nodes are saved in MongoDB. Each user can only see their own.
+// The prompt and answer text is never written to the log.
+
+type Model = "qwen" | "claude";
+
+const DAILY_LIMIT_TEXT = process.env.CHAT_DAILY_TOKEN_LIMIT ?? "";
+const OFFLINE_MESSAGE = "Branch needs MongoDB, which cannot be reached right now. Generating images and videos still works.";
+const MAX_PROMPT_LENGTH = 8000;
+const DEFAULT_TITLE = "New canvas";
+const MAX_TITLE_LENGTH = 80;
+const LIST_LIMIT = 100;
+// The most nodes on one canvas. Keeps one canvas small enough to load at once.
+const MAX_NODES = 500;
+// Positions are kept inside this square, so a broken number can never push a node far away.
+const MAX_POSITION = 1_000_000;
+// Qwen: the most messages of the path to look at. The path is cut further if it does not fit.
+const LOCAL_HISTORY_LIMIT = 400;
+// Claude: the longest answer.
+const MAX_REPLY_TOKENS = 8000;
+// The follow-up questions: a short answer.
+const MAX_SUGGESTION_TOKENS = 400;
+const MAX_SUGGESTION_LENGTH = 200;
+const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const SYSTEM_PROMPT =
+  "You are a helpful assistant inside TeczoForge, a private app of the Teczo team. " +
+  "The user explores ideas on a canvas: each question can branch into follow-ups. " +
+  "Answer the newest question clearly. Use short paragraphs or lists. Do not repeat earlier answers.";
+
+const SUGGESTION_REQUEST =
+  "Suggest 3 short follow-up questions the user could ask next about this answer. " +
+  'Answer only with a JSON array of 3 strings, for example ["...", "...", "..."]. No other text.';
+
+const LEFT_OUT_NOTE = "The oldest questions on this path were left out, because they do not fit in the local model.";
+
+// ---- Small helpers, the same as in chat.ts ----
+
+function sendError(res: Response, error: unknown) {
+  if (error instanceof HttpError) {
+    res.status(error.status).json({ error: error.message });
+    return;
+  }
+  console.error("Branch failed:", safeLogText(error));
+  res.status(500).json({ error: "Something went wrong on the server. See the backend log." });
+}
+
+// Run work on a MongoDB collection. If MongoDB cannot be reached, throw the clear 503 message.
+async function withCollection<T, C>(open: () => Promise<C>, work: (collection: C) => Promise<T>): Promise<T> {
+  try {
+    return await work(await open());
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    console.warn(`Warning: branch could not use MongoDB. ${safeLogText(error)}`);
+    throw new HttpError(503, OFFLINE_MESSAGE);
+  }
+}
+
+const withCanvases = <T>(work: (c: Collection<BranchCanvas>) => Promise<T>) => withCollection(getBranchCanvasesCollection, work);
+const withNodes = <T>(work: (c: Collection<BranchNode>) => Promise<T>) => withCollection(getBranchNodesCollection, work);
+
+function checkId(value: unknown, what: string): string {
+  const id = String(value);
+  if (!ID_PATTERN.test(id)) throw new HttpError(400, `This is not a ${what} id.`);
+  return id;
+}
+
+function checkTitle(title: unknown): string {
+  if (typeof title !== "string" || title.trim() === "") throw new HttpError(400, "A title cannot be empty.");
+  if (title.trim().length > MAX_TITLE_LENGTH) throw new HttpError(400, `A title can be at most ${MAX_TITLE_LENGTH} characters.`);
+  return title.trim();
+}
+
+function checkModel(value: unknown): Model {
+  if (value === "qwen" || value === "claude") return value;
+  throw new HttpError(400, 'model must be "qwen" or "claude".');
+}
+
+function checkPosition(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_POSITION) {
+    throw new HttpError(400, `${name} must be a number between -${MAX_POSITION} and ${MAX_POSITION}.`);
+  }
+  return Math.round(value);
+}
+
+const CANVAS_NOT_FOUND = () => new HttpError(404, "There is no canvas with this id.");
+const NODE_NOT_FOUND = () => new HttpError(404, "There is no node with this id.");
+
+function labelOf(model: Model): string {
+  return model === "qwen" ? LOCAL_LABEL : CLAUDE_MODEL;
+}
+
+// Why a model cannot be used now, or null when it can. Does not start llama-server.
+function modelProblem(model: Model): string | null {
+  if (model === "claude") return client ? null : NOT_SET_UP_MESSAGE;
+  return localChatProblem();
+}
+
+// ---- The daily Claude token limit (CHAT_DAILY_TOKEN_LIMIT, shared with the chat) ----
+
+function dailyTokenLimit(): number {
+  if (DAILY_LIMIT_TEXT === "") return 0;
+  const limit = Number(DAILY_LIMIT_TEXT);
+  return Number.isInteger(limit) && limit > 0 ? limit : 0; // chat.ts warns about a wrong value at start.
+}
+
+// Claude tokens this user used since midnight, in the chat and here. Local model tokens do not count.
+async function tokensUsedToday(username: string): Promise<number> {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const rows = await withCollection(getChatUsageCollection, (usage: Collection<ChatUsage>) =>
+    usage
+      .aggregate<{ total: number }>([
+        { $match: { username, createdAt: { $gte: midnight }, model: { $ne: "local" } } },
+        { $group: { _id: null, total: { $sum: { $add: ["$inputTokens", "$outputTokens"] } } } },
+      ])
+      .toArray(),
+  );
+  return rows[0]?.total ?? 0;
+}
+
+// ---- Holding the local model (the same idea as the chat) ----
+
+// The local model stays loaded for CHAT_LOCAL_IDLE_MINUTES after the last Qwen answer here, so the next
+// question is fast. Then Branch lets go of it, and llama-server stops if Chat and Translate do not use it.
+let localAnswers = 0; // Qwen answers running now.
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function localAnswerStarts() {
+  localAnswers++;
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function localAnswerEnds() {
+  localAnswers--;
+  if (localAnswers > 0) return;
+  const letGo = () => {
+    idleTimer = null;
+    if (localAnswers > 0 || !localModelUsers().includes("branch")) return;
+    releaseLocalModel("branch").then(
+      () => console.log("Branch: let go of the local model (no Qwen question for a while)."),
+      (error: unknown) => console.error(`Branch: could not let go of the local model. ${safeLogText(error)}`),
+    );
+  };
+  if (LOCAL_IDLE_MINUTES === 0) letGo();
+  else idleTimer = setTimeout(letGo, LOCAL_IDLE_MINUTES * 60_000);
+}
+
+// ---- Routes ----
+
+// GET /api/branch/models  The two models, and whether each can be used now. Does not start llama-server.
+// Answer: { "default": "qwen", "models": [{ "id": "qwen", "label": "Qwen3.8-27B", "ready": true }, { "id": "claude", ... }] }
+export function branchModelsHandler(_req: Request, res: Response) {
+  const models = (["qwen", "claude"] as const).map((id) => {
+    const problem = modelProblem(id);
+    return { id, label: id === "claude" ? CLAUDE_MODEL || "Claude" : LOCAL_LABEL, ready: problem === null, ...(problem ? { problem } : {}) };
+  });
+  res.json({ default: "qwen", models });
+}
+
+// GET /api/branch/canvases?projectId=<id>  My canvases, newest first, without their nodes.
+export async function listCanvasesHandler(req: Request, res: Response) {
+  try {
+    const userId: string = res.locals.username;
+    const projectId = typeof req.query.projectId === "string" ? req.query.projectId : null;
+    if (projectId !== null && !ID_PATTERN.test(projectId)) throw new HttpError(400, "projectId must be a project id.");
+    const canvases = await withCanvases((c) =>
+      c
+        .find({ userId, ...(projectId ? { projectId } : {}) }, { projection: { _id: 0 } })
+        .sort({ updatedAt: -1 })
+        .limit(LIST_LIMIT)
+        .toArray(),
+    );
+    res.json({ canvases });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// POST /api/branch/canvases  Body: { "title": "...", "projectId": "..." } (both optional).
+// No projectId: "Unsorted". A new canvas uses Qwen. Answer: the new canvas.
+export async function createCanvasHandler(req: Request, res: Response) {
+  try {
+    const title = req.body?.title === undefined ? DEFAULT_TITLE : checkTitle(req.body.title);
+    const projectId = await checkProjectId(req.body?.projectId);
+    const now = new Date();
+    const canvas: BranchCanvas = {
+      id: crypto.randomUUID(),
+      userId: res.locals.username,
+      projectId,
+      title,
+      model: "qwen",
+      createdAt: now,
+      updatedAt: now,
+    };
+    // A copy: insertOne adds MongoDB's own _id to what it gets.
+    await withCanvases((c) => c.insertOne({ ...canvas }));
+    res.status(201).json(canvas);
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// GET /api/branch/canvases/<id>  One of my canvases, with all its nodes (oldest first).
+export async function getCanvasHandler(req: Request, res: Response) {
+  try {
+    const id = checkId(req.params.id, "canvas");
+    const userId: string = res.locals.username;
+    const canvas = await withCanvases((c) => c.findOne({ id, userId }, { projection: { _id: 0 } }));
+    if (!canvas) throw CANVAS_NOT_FOUND(); // Also for someone else's canvas: we do not say it exists.
+    const nodes = await withNodes((c) => c.find({ canvasId: id }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray());
+    res.json({ ...canvas, nodes });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// PATCH /api/branch/canvases/<id>  Body: any of { "title": "...", "model": "qwen" | "claude" }
+export async function updateCanvasHandler(req: Request, res: Response) {
+  try {
+    const id = checkId(req.params.id, "canvas");
+    const { title, model } = req.body ?? {};
+    if (title === undefined && model === undefined) throw new HttpError(400, "Send a title or a model to change.");
+    const fields: { title?: string; model?: Model; updatedAt?: Date } = {};
+    if (title !== undefined) {
+      fields.title = checkTitle(title);
+      fields.updatedAt = new Date();
+    }
+    if (model !== undefined) fields.model = checkModel(model);
+    const userId: string = res.locals.username;
+    const result = await withCanvases((c) => c.updateOne({ id, userId }, { $set: fields }));
+    if (result.matchedCount === 0) throw CANVAS_NOT_FOUND();
+    res.json({ id, ...(fields.title ? { title: fields.title } : {}), ...(fields.model ? { model: fields.model } : {}) });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// DELETE /api/branch/canvases/<id>  Delete one of my canvases and all its nodes. The page asks first.
+export async function deleteCanvasHandler(req: Request, res: Response) {
+  try {
+    const id = checkId(req.params.id, "canvas");
+    const userId: string = res.locals.username;
+    const result = await withCanvases((c) => c.deleteOne({ id, userId }));
+    if (result.deletedCount === 0) throw CANVAS_NOT_FOUND();
+    await withNodes((c) => c.deleteMany({ canvasId: id, userId }));
+    res.json({ deleted: id });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// PATCH /api/branch/nodes/<id>  Body: { "x": 120, "y": 340 }  A new place after a drag.
+export async function moveNodeHandler(req: Request, res: Response) {
+  try {
+    const id = checkId(req.params.id, "node");
+    const x = checkPosition(req.body?.x, "x");
+    const y = checkPosition(req.body?.y, "y");
+    const userId: string = res.locals.username;
+    const result = await withNodes((c) => c.updateOne({ id, userId }, { $set: { x, y } }));
+    if (result.matchedCount === 0) throw NODE_NOT_FOUND();
+    res.json({ id, x, y });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// The path from the first node down to `parentId` (root first). Only this path goes to the model.
+function pathTo(parentId: string | null, nodes: BranchNode[]): BranchNode[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const path: BranchNode[] = [];
+  let current = parentId ? byId.get(parentId) : undefined;
+  while (current && path.length <= nodes.length) {
+    path.unshift(current);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return path;
+}
+
+// The path as plain messages: each node is a question and its answer, then the new question.
+function pathMessages(path: BranchNode[], prompt: string): { role: "user" | "assistant"; text: string }[] {
+  const messages: { role: "user" | "assistant"; text: string }[] = [];
+  for (const node of path) {
+    messages.push({ role: "user", text: node.prompt });
+    messages.push({ role: "assistant", text: node.answer.trim() || "(No answer.)" });
+  }
+  messages.push({ role: "user", text: prompt });
+  return messages;
+}
+
+// Read the follow-up questions from the model's answer. Broken JSON gives an empty list.
+function parseSuggestions(text: string): string[] {
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start < 0 || end <= start) return [];
+  try {
+    const list: unknown = JSON.parse(text.slice(start, end + 1));
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim().replace(/\s+/g, " "))
+      .filter((item) => item !== "" && item.length <= MAX_SUGGESTION_LENGTH)
+      .slice(0, 3);
+  } catch {
+    return [];
+  }
+}
+
+// What an engine made for one node.
+type AnswerParts = { answer: string; suggestions: string[]; inputTokens: number; outputTokens: number; error: string | null; note: string | null };
+
+// The page closes the request (a reload, or leaving the page): stop asking the model.
+type StopState = { stopped: boolean; current: { abort(): void } | null };
+
+// POST /api/branch/canvases/<id>/nodes  Body: { "parentId": "<node id>" | null, "prompt": "...", "model": "qwen" | "claude", "x": 0, "y": 0 }
+// parentId null makes the first node (the root). A canvas has one root.
+// Problems found before the answer starts (not set up, limit reached, GPU busy, ...) are a normal JSON error.
+// Then the answer streams as SSE events:
+//   event: status       data: { "text": "Loading Qwen. ..." }  while the local model loads
+//   event: node         data: { "node": <the saved node, status "streaming"> }
+//   event: text         data: { "text": "<next piece>" }
+//   event: done         data: { "node": <the finished node, with suggestions> }
+//   event: error        data: { "error": "<plain English>" }  (the node is saved with status "error")
+export async function addNodeHandler(req: Request, res: Response) {
+  const userId: string = res.locals.username;
+  let streaming = false;
+  const startStream = () => {
+    if (streaming) return;
+    streaming = true;
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    res.flushHeaders();
+  };
+  const sendEvent = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  const stop: StopState = { stopped: false, current: null };
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      stop.stopped = true;
+      stop.current?.abort();
+    }
+  });
+
+  let localStarted = false; // localAnswerStarts() was called, so localAnswerEnds() must follow.
+  try {
+    let node: BranchNode;
+    let path: BranchNode[];
+    let usedBefore = 0;
+    try {
+      // ---- Check everything first ----
+      const canvasId = checkId(req.params.id, "canvas");
+      const model = checkModel(req.body?.model);
+      const prompt = req.body?.prompt;
+      if (typeof prompt !== "string" || prompt.trim() === "") throw new HttpError(400, "Type a question first.");
+      if (prompt.length > MAX_PROMPT_LENGTH) {
+        throw new HttpError(400, `A question can be at most ${MAX_PROMPT_LENGTH.toLocaleString("en")} characters.`);
+      }
+      const parentId = req.body?.parentId === null || req.body?.parentId === undefined ? null : checkId(req.body.parentId, "node");
+      const x = checkPosition(req.body?.x, "x");
+      const y = checkPosition(req.body?.y, "y");
+
+      const canvas = await withCanvases((c) => c.findOne({ id: canvasId, userId }, { projection: { _id: 0 } }));
+      if (!canvas) throw CANVAS_NOT_FOUND();
+      const nodes = await withNodes((c) => c.find({ canvasId }, { projection: { _id: 0 } }).toArray());
+      if (nodes.length >= MAX_NODES) throw new HttpError(400, `A canvas can have at most ${MAX_NODES} nodes. Start a new canvas.`);
+      if (parentId === null && nodes.some((n) => n.parentId === null)) {
+        throw new HttpError(400, "This canvas already has a first question. Branch from a node instead.");
+      }
+      if (parentId !== null) {
+        const parent = nodes.find((n) => n.id === parentId);
+        if (!parent) throw NODE_NOT_FOUND();
+        if (parent.status === "streaming") throw new HttpError(409, "Wait until this answer is done, then branch from it.");
+      }
+      path = pathTo(parentId, nodes);
+
+      // The model. Qwen never falls back to Claude: the user picks Claude by hand.
+      const problem = modelProblem(model);
+      if (problem) throw new HttpError(503, problem);
+      if (model === "claude") {
+        const limit = dailyTokenLimit();
+        if (limit > 0) usedBefore = await tokensUsedToday(userId);
+        if (limit > 0 && usedBefore >= limit) {
+          throw new HttpError(429, `You have used your Claude limit for today (${limit.toLocaleString("en")} tokens). It starts again at midnight. Qwen still works.`);
+        }
+      } else {
+        // Do not wait in line behind a translation: it can take minutes.
+        if (localModelUsers().includes("translate")) {
+          throw new HttpError(409, "Qwen is busy with a translation. Try again later, or pick Claude.");
+        }
+        localAnswerStarts();
+        localStarted = true;
+        const state = await takeLocalModel("branch", () => {
+          // ComfyUI is free and the model starts to load: start the stream and say so.
+          startStream();
+          sendEvent("status", { text: "Loading Qwen. The first time takes about a minute." });
+        }).catch((error: unknown) => {
+          throw new HttpError(503, error instanceof Error ? error.message : String(error));
+        });
+        if (state === "busy") {
+          throw new HttpError(409, "The GPU is busy with a generation. Try again when it is done, or pick Claude.");
+        }
+      }
+
+      // ---- The model is ready: save the node ----
+      node = {
+        id: crypto.randomUUID(),
+        canvasId,
+        userId,
+        parentId,
+        prompt,
+        answer: "",
+        model,
+        modelLabel: labelOf(model),
+        suggestions: [],
+        x,
+        y,
+        status: "streaming",
+        error: null,
+        note: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        createdAt: new Date(),
+      };
+      await withNodes((c) => c.insertOne({ ...node }));
+      // The canvas remembers the model of its newest node. The first question becomes the title of a new canvas.
+      const fields: Partial<BranchCanvas> = { updatedAt: node.createdAt, model };
+      if (parentId === null && canvas.title === DEFAULT_TITLE) fields.title = prompt.trim().replace(/\s+/g, " ").slice(0, 60);
+      await withCanvases((c) => c.updateOne({ id: canvasId, userId }, { $set: fields }));
+    } catch (error) {
+      if (streaming) {
+        sendEvent("error", { error: error instanceof HttpError ? error.message : "Something went wrong on the server. See the backend log." });
+        res.end();
+      } else {
+        sendError(res, error);
+      }
+      return;
+    }
+
+    // ---- From here on the answer is an SSE stream ----
+    startStream();
+    sendEvent("node", { node });
+    const messages = pathMessages(path, node.prompt);
+    // Only counts, never the text: this shows that a node only gets its own path.
+    console.log(`Branch: answering with ${node.model}. The context has ${messages.length} messages (a path of ${path.length} nodes).`);
+
+    const parts =
+      node.model === "claude"
+        ? await claudeAnswer(messages, usedBefore, sendEvent, stop)
+        : await localAnswer(messages, sendEvent, stop);
+    if (stop.stopped && !parts.error) parts.error = "Stopped: the page was closed before the answer was done.";
+
+    const finished: BranchNode = {
+      ...node,
+      answer: parts.answer,
+      suggestions: parts.suggestions,
+      status: parts.error && parts.answer === "" ? "error" : stop.stopped ? "error" : "done",
+      error: parts.error,
+      note: parts.note,
+      inputTokens: parts.inputTokens,
+      outputTokens: parts.outputTokens,
+    };
+    try {
+      const { id, canvasId, userId: owner, ...rest } = finished;
+      await withNodes((c) => c.updateOne({ id, canvasId, userId: owner }, { $set: rest }));
+      if (parts.inputTokens > 0 || parts.outputTokens > 0) {
+        await withCollection(getChatUsageCollection, (usage: Collection<ChatUsage>) =>
+          usage.insertOne({
+            username: userId,
+            conversationId: node.canvasId, // A canvas id: the daily limit counts the chat and Branch together.
+            model: node.model === "qwen" ? "local" : "claude",
+            modelLabel: node.modelLabel,
+            inputTokens: parts.inputTokens,
+            outputTokens: parts.outputTokens,
+            createdAt: new Date(),
+          }),
+        );
+      }
+    } catch (error) {
+      finished.status = "error";
+      finished.error ??= error instanceof HttpError ? error.message : "The answer could not be saved. See the backend log.";
+    }
+    if (!stop.stopped) {
+      if (finished.status === "error") sendEvent("error", { error: finished.error, node: finished });
+      else sendEvent("done", { node: finished });
+      res.end();
+    }
+  } finally {
+    if (localStarted) localAnswerEnds();
+  }
+}
+
+// ---- The two engines ----
+
+// Qwen in llama-server. If the path is too long, the oldest nodes are left out (localHistory) and the node gets a note.
+async function localAnswer(
+  messages: { role: "user" | "assistant"; text: string }[],
+  sendEvent: (event: string, data: unknown) => void,
+  stop: StopState,
+): Promise<AnswerParts> {
+  const parts: AnswerParts = { answer: "", suggestions: [], inputTokens: 0, outputTokens: 0, error: null, note: null };
+  const controller = new AbortController();
+  stop.current = controller;
+  try {
+    const asChat: ChatMessage[] = messages.map((m) => ({ role: m.role, text: m.text, createdAt: new Date(0), username: "" }));
+    const history = await localHistory(asChat, SYSTEM_PROMPT, (m) => m.text, LOCAL_HISTORY_LIMIT);
+    if (history.leftOut) {
+      parts.note = LEFT_OUT_NOTE;
+      console.log(`Branch: the path did not fit in Qwen. ${history.messages.length - 1} of ${messages.length} messages were sent.`);
+    }
+    const result = await streamLocalReply(history.messages, controller.signal, (piece) => {
+      parts.answer += piece;
+      sendEvent("text", { text: piece });
+    });
+    parts.inputTokens += result.inputTokens;
+    parts.outputTokens += result.outputTokens;
+    if (result.finish === "length") {
+      parts.error = "The answer was too long and was cut off. Ask for a shorter answer.";
+      return parts;
+    }
+    // The follow-up questions. They never make the node fail.
+    if (!stop.stopped && parts.answer.trim() !== "") {
+      try {
+        const request: LocalMessage[] = [
+          ...history.messages,
+          { role: "assistant", content: parts.answer },
+          { role: "user", content: SUGGESTION_REQUEST },
+        ];
+        let text = "";
+        const more = await streamLocalReply(request, controller.signal, (piece) => {
+          text += piece;
+        });
+        parts.inputTokens += more.inputTokens;
+        parts.outputTokens += more.outputTokens;
+        parts.suggestions = parseSuggestions(text);
+      } catch (error) {
+        if (!stop.stopped) console.warn(`Warning: Qwen could not suggest follow-up questions. ${safeLogText(error)}`);
+      }
+    }
+  } catch (error) {
+    if (!stop.stopped) parts.error = localErrorMessage(error);
+  }
+  return parts;
+}
+
+// The Claude API. Plain text messages, no tools.
+async function claudeAnswer(
+  messages: { role: "user" | "assistant"; text: string }[],
+  usedBefore: number,
+  sendEvent: (event: string, data: unknown) => void,
+  stop: StopState,
+): Promise<AnswerParts> {
+  const parts: AnswerParts = { answer: "", suggestions: [], inputTokens: 0, outputTokens: 0, error: null, note: null };
+  const api = client!;
+  const apiMessages: Anthropic.Beta.BetaMessageParam[] = messages.map((m) => ({ role: m.role, content: m.text }));
+  let roundInput = 0;
+  let roundOutput = 0;
+  try {
+    const stream = api.beta.messages.stream({
+      model: CLAUDE_MODEL,
+      max_tokens: MAX_REPLY_TOKENS,
+      system: SYSTEM_PROMPT,
+      messages: apiMessages,
+      cache_control: { type: "ephemeral" }, // Reuse the earlier part of the path: cheaper and faster.
+      ...fallbackOptions(),
+    });
+    stop.current = stream;
+    for await (const event of stream) {
+      if (event.type === "message_start") {
+        const usage = event.message.usage;
+        roundInput = usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+      } else if (event.type === "message_delta") {
+        roundOutput = event.usage.output_tokens;
+      } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+        parts.answer += event.delta.text;
+        sendEvent("text", { text: event.delta.text });
+      }
+    }
+    const final = await stream.finalMessage();
+    parts.inputTokens += final.usage.input_tokens + (final.usage.cache_creation_input_tokens ?? 0) + (final.usage.cache_read_input_tokens ?? 0);
+    parts.outputTokens += final.usage.output_tokens;
+    roundInput = 0;
+    roundOutput = 0;
+    if (final.stop_reason === "refusal") {
+      parts.error = "Claude declined to answer this question. Try asking in a different way.";
+      return parts;
+    }
+    if (final.stop_reason === "max_tokens") {
+      parts.error = "The answer was too long and was cut off. Ask for a shorter answer.";
+      return parts;
+    }
+  } catch (error) {
+    if (stop.stopped) {
+      parts.inputTokens += roundInput;
+      parts.outputTokens += roundOutput;
+    } else {
+      parts.error = claudeErrorMessage(error);
+    }
+    return parts;
+  }
+
+  // The follow-up questions. They never make the node fail. Skipped when the daily limit is reached.
+  const limit = dailyTokenLimit();
+  if (stop.stopped || parts.answer.trim() === "" || (limit > 0 && usedBefore + parts.inputTokens + parts.outputTokens >= limit)) return parts;
+  try {
+    const result = await api.beta.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: MAX_SUGGESTION_TOKENS,
+      system: SYSTEM_PROMPT,
+      messages: [...apiMessages, { role: "assistant", content: parts.answer }, { role: "user", content: SUGGESTION_REQUEST }],
+      ...fallbackOptions(),
+    });
+    parts.inputTokens += result.usage.input_tokens + (result.usage.cache_creation_input_tokens ?? 0) + (result.usage.cache_read_input_tokens ?? 0);
+    parts.outputTokens += result.usage.output_tokens;
+    const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    parts.suggestions = parseSuggestions(text);
+  } catch (error) {
+    console.warn(`Warning: Claude could not suggest follow-up questions. ${safeLogText(error)}`);
+  }
+  return parts;
+}

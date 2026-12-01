@@ -374,6 +374,50 @@ export async function getChatUsageCollection(): Promise<Collection<ChatUsage>> {
   return (await getDatabase()).collection<ChatUsage>("chat_usage");
 }
 
+// ---- Branch canvas (FRG-122) ----
+
+// A branch canvas: a chat on a big canvas, where each question and answer is one node.
+// Only its owner can read it. It belongs to a project, like a chat.
+export type BranchCanvas = {
+  id: string; // A UUID.
+  userId: string; // The username of the owner.
+  projectId: string;
+  title: string;
+  model: "qwen" | "claude"; // The model new nodes use. A new canvas starts with "qwen".
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+// One question and its answer on a branch canvas. The model only sees the path from the
+// first node down to this node, never the other branches.
+export type BranchNode = {
+  id: string; // A UUID.
+  canvasId: string;
+  userId: string; // The username of the owner (the same as the canvas).
+  parentId: string | null; // null for the first node (the root).
+  prompt: string;
+  answer: string;
+  model: "qwen" | "claude";
+  modelLabel: string; // For example CHAT_LOCAL_LABEL, or the CLAUDE_MODEL value.
+  suggestions: string[]; // Up to 3 short follow-up questions, made after the answer.
+  x: number; // Where the node is on the canvas.
+  y: number;
+  status: "streaming" | "done" | "error";
+  error: string | null; // Plain English, when status is "error" or the answer was cut off.
+  note: string | null; // A small note, for example "older nodes were left out" for Qwen.
+  inputTokens: number;
+  outputTokens: number;
+  createdAt: Date;
+};
+
+export async function getBranchCanvasesCollection(): Promise<Collection<BranchCanvas>> {
+  return (await getDatabase()).collection<BranchCanvas>("branchCanvases");
+}
+
+export async function getBranchNodesCollection(): Promise<Collection<BranchNode>> {
+  return (await getDatabase()).collection<BranchNode>("branchNodes");
+}
+
 // Close the connection (used by the "npm run user" command when it is done).
 export async function closeDatabase(): Promise<void> {
   if (connecting) await (await connecting).close();
@@ -762,6 +806,19 @@ export async function checkDatabase(): Promise<boolean> {
     const batches = await getBatchesCollection();
     await batches.createIndex({ id: 1 });
     await batches.createIndex({ state: 1, createdAt: -1 });
+    // Branch canvases (FRG-122): my canvases, newest first, one canvas by id, and the nodes of a canvas.
+    const branchCanvases = await getBranchCanvasesCollection();
+    await branchCanvases.createIndex({ userId: 1, updatedAt: -1 });
+    await branchCanvases.createIndex({ id: 1 });
+    const branchNodes = await getBranchNodesCollection();
+    await branchNodes.createIndex({ id: 1 });
+    await branchNodes.createIndex({ canvasId: 1 });
+    await branchNodes.createIndex({ parentId: 1 });
+    // An answer that was still streaming when the backend stopped will never finish.
+    await branchNodes.updateMany(
+      { status: "streaming" },
+      { $set: { status: "error", error: "The backend stopped before this answer was done." } },
+    );
     await ensureUnsortedProject(projects);
     await moveOldJobsToUnsorted(jobs);
     await moveOldConversationsToUnsorted(conversations);

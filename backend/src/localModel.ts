@@ -7,7 +7,8 @@ import { setTranslationHoldsGpu, startTranslateServer, stopTranslateServer, tran
 // llama-server only stops when nobody holds it any more, so one part never stops it under the other.
 // The GPU rules stay as in FRG-93: the model and a ComfyUI job are never on the GPU together.
 
-export type LocalModelUser = "translate" | "chat";
+// "branch": the Branch canvas page (FRG-122).
+export type LocalModelUser = "translate" | "chat" | "branch";
 
 // After asking ComfyUI to unload its models, give it this long to do it.
 const FREE_WAIT_MS = 3000;
