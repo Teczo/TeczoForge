@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from
 import { ChevronDown, GitBranch, Maximize, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { Project } from "./App";
 import { askConfirm, askText } from "./dialogs";
+import Markdown from "./markdown";
 import { Badge, btn, FIELD, ICON, ICON_BUTTON, Loading, Notice } from "./ui";
 
 // The Branch page (FRG-122, ticket: docs/tickets/FRG-122_Branch_canvas_tickets.md).
@@ -662,8 +663,8 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
       </div>
       <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
       {(node.answer || node.status === "streaming") && (
-        <div data-scroll data-nodrag className="mt-2 max-h-72 cursor-text overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap text-ink-2 select-text">
-          {node.answer || "..."}
+        <div data-scroll data-nodrag className="chat-bubble mt-1 max-h-72 max-w-none cursor-text overflow-y-auto text-sm leading-relaxed text-ink-2 select-text">
+          {node.answer ? <Markdown text={node.answer} /> : "..."}
         </div>
       )}
       {node.note && <div className="mt-2 text-xs text-ink-3">{node.note}</div>}
