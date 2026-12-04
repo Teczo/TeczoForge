@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, GitBranch, Maximize, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ChevronDown, GitBranch, Maximize, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from "lucide-react";
 import type { Project } from "./App";
 import { askConfirm, askText } from "./dialogs";
 import Markdown from "./markdown";
@@ -640,6 +640,18 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
   const ref = useRef<HTMLDivElement>(null);
   const onHeightRef = useRef(onHeight);
   onHeightRef.current = onHeight;
+  // Compact: the answer has a fixed height and scrolls. Expanded: the card shows the whole answer.
+  const [expanded, setExpanded] = useState(false);
+  // True when the compact answer is too long to show at once (only then is the toggle useful).
+  const [overflows, setOverflows] = useState(false);
+  const answerRef = useRef<HTMLDivElement>(null);
+
+  // Check again while the answer grows, and when the card is switched.
+  useEffect(() => {
+    const answer = answerRef.current;
+    if (!answer || expanded) return;
+    setOverflows(answer.scrollHeight > answer.clientHeight + 1);
+  }, [node.answer, expanded]);
 
   // Tell the canvas how tall this card is, also while its answer grows.
   useEffect(() => {
@@ -660,10 +672,28 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
       <div className="mb-2 flex items-center gap-2">
         <Badge tone={node.model === "qwen" ? "accent" : "special"}>{node.modelLabel}</Badge>
         {node.status === "streaming" && <span className="text-xs text-ink-3">Answering...</span>}
+        {(overflows || expanded) && (
+          <button
+            type="button"
+            onClick={() => setExpanded(!expanded)}
+            title={expanded ? "Compact: scroll the answer" : "Expand: show the whole answer"}
+            aria-label={expanded ? "Compact" : "Expand"}
+            aria-expanded={expanded}
+            className={`${ICON_BUTTON} -my-1 ml-auto p-1`}
+          >
+            {expanded ? <Minimize2 size={14} strokeWidth={1.5} /> : <Maximize2 size={14} strokeWidth={1.5} />}
+          </button>
+        )}
       </div>
       <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
       {(node.answer || node.status === "streaming") && (
-        <div data-scroll data-nodrag className="chat-bubble mt-1 max-h-72 max-w-none cursor-text overflow-y-auto text-sm leading-relaxed text-ink-2 select-text">
+        <div
+          ref={answerRef}
+          // Only the compact answer scrolls, so the mouse wheel zooms the canvas over an expanded one.
+          data-scroll={expanded ? undefined : ""}
+          data-nodrag
+          className={`chat-bubble mt-1 max-w-none cursor-text text-sm leading-relaxed text-ink-2 select-text ${expanded ? "" : "max-h-72 overflow-y-auto"}`}
+        >
           {node.answer ? <Markdown text={node.answer} /> : "..."}
         </div>
       )}
