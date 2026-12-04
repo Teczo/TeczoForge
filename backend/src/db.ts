@@ -390,6 +390,9 @@ export type BranchCanvas = {
 
 // One question and its answer on a branch canvas. The model only sees the path from the
 // first node down to this node, never the other branches.
+// A media label on a Branch node (FRG-123). `lyrics` only for music ("[instrumental]" when there are none).
+export type BranchMedia = { kind: "image" | "music" | "speech"; prompt: string; lyrics?: string };
+
 export type BranchNode = {
   id: string; // A UUID.
   canvasId: string;
@@ -400,6 +403,9 @@ export type BranchNode = {
   model: "qwen" | "claude";
   modelLabel: string; // For example CHAT_LOCAL_LABEL, or the CLAUDE_MODEL value.
   suggestions: string[]; // Up to 3 short follow-up questions, made after the answer.
+  // FRG-123: the answer holds a prompt for a picture, music or speech. null: it does not.
+  // Missing on nodes made before FRG-123: read it as null.
+  media?: BranchMedia | null;
   x: number; // Where the node is on the canvas.
   y: number;
   status: "streaming" | "done" | "error";

@@ -3,7 +3,8 @@ import type { Request, Response } from "express";
 import type { Collection } from "mongodb";
 import { HttpError } from "./httpError.js";
 import { getBranchCanvasesCollection, getBranchNodesCollection, getChatUsageCollection } from "./db.js";
-import type { BranchCanvas, BranchNode, ChatMessage, ChatUsage } from "./db.js";
+import type { BranchCanvas, BranchMedia, BranchNode, ChatMessage, ChatUsage } from "./db.js";
+import { listPresets } from "./presets.js";
 import { checkProjectId } from "./projects.js";
 import { CLAUDE_MODEL, claudeClient as client, claudeErrorMessage, fallbackOptions, NOT_SET_UP_MESSAGE, safeLogText } from "./claudeClient.js";
 import { LOCAL_IDLE_MINUTES, LOCAL_LABEL, localChatProblem, localErrorMessage, localHistory, streamLocalReply } from "./localChatClient.js";
@@ -35,8 +36,8 @@ const MAX_POSITION = 1_000_000;
 const LOCAL_HISTORY_LIMIT = 400;
 // Claude: the longest answer.
 const MAX_REPLY_TOKENS = 8000;
-// The follow-up questions: a short answer.
-const MAX_SUGGESTION_TOKENS = 400;
+// The follow-up call: 3 questions, and maybe a media prompt with lyrics (FRG-123), so it can be longer.
+const MAX_FOLLOW_UP_TOKENS = 2500;
 const MAX_SUGGESTION_LENGTH = 200;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,9 +46,35 @@ const SYSTEM_PROMPT =
   "The user explores ideas on a canvas: each question can branch into follow-ups. " +
   "Answer the newest question clearly. Use short paragraphs or lists. Do not repeat earlier answers.";
 
-const SUGGESTION_REQUEST =
-  "Suggest 3 short follow-up questions the user could ask next about this answer. " +
-  'Answer only with a JSON array of 3 strings, for example ["...", "...", "..."]. No other text.';
+// The follow-up call (FRG-123): 3 follow-up questions, and a "media" label when the answer holds a
+// prompt for a picture, music or speech. Speech is only offered when a speech preset exists.
+function followUpRequest(withSpeech: boolean): string {
+  const kinds = withSpeech ? "a picture, music or speech" : "a picture or music";
+  return [
+    "Answer only with one JSON object, no other text, in this shape:",
+    '{ "suggestions": ["...", "...", "..."], "media": null }',
+    "suggestions: 3 short follow-up questions the user could ask next about this answer.",
+    `media: null, unless the user asked for a prompt or a description to make ${kinds}, or the answer is clearly one. Then media is:`,
+    '- a picture: { "kind": "image", "prompt": "<the picture prompt from the answer>" }',
+    '- music: { "kind": "music", "prompt": "<the style as short comma-separated tags>", "lyrics": "<the lyrics from the answer, or [instrumental]>" }',
+    ...(withSpeech ? ['- speech: { "kind": "speech", "prompt": "<the exact words to speak>" }'] : []),
+    "Take the prompt from the answer. If the answer has more than one, take the first. For anything else, media is null.",
+  ].join("\n");
+}
+
+// The longest media prompt and lyrics that are kept. Longer text is cut.
+const MAX_MEDIA_PROMPT_LENGTH = 2000;
+const MAX_MEDIA_LYRICS_LENGTH = 3000;
+const NO_LYRICS = "[instrumental]";
+
+// Is there a text-to-speech preset (type "audio" with "speech": true)? Read from the preset folders.
+async function speechPresetExists(): Promise<boolean> {
+  try {
+    return (await listPresets()).some((preset) => preset.speech);
+  } catch {
+    return false;
+  }
+}
 
 const LEFT_OUT_NOTE = "The oldest questions on this path were left out, because they do not fit in the local model.";
 
@@ -229,7 +256,8 @@ export async function getCanvasHandler(req: Request, res: Response) {
     const canvas = await withCanvases((c) => c.findOne({ id, userId }, { projection: { _id: 0 } }));
     if (!canvas) throw CANVAS_NOT_FOUND(); // Also for someone else's canvas: we do not say it exists.
     const nodes = await withNodes((c) => c.find({ canvasId: id }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray());
-    res.json({ ...canvas, nodes });
+    // Nodes made before FRG-123 have no media label: send null.
+    res.json({ ...canvas, nodes: nodes.map((node) => ({ ...node, media: node.media ?? null })) });
   } catch (error) {
     sendError(res, error);
   }
@@ -308,26 +336,63 @@ function pathMessages(path: BranchNode[], prompt: string): { role: "user" | "ass
   return messages;
 }
 
-// Read the follow-up questions from the model's answer. Broken JSON gives an empty list.
-function parseSuggestions(text: string): string[] {
-  const start = text.indexOf("[");
-  const end = text.lastIndexOf("]");
-  if (start < 0 || end <= start) return [];
+// Parse the JSON between the first `open` and the last `close` character. undefined when there is none or it is broken.
+function parseJsonPart(text: string, open: string, close: string): unknown {
+  const start = text.indexOf(open);
+  const end = text.lastIndexOf(close);
+  if (start < 0 || end <= start) return undefined;
   try {
-    const list: unknown = JSON.parse(text.slice(start, end + 1));
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((item): item is string => typeof item === "string")
-      .map((item) => item.trim().replace(/\s+/g, " "))
-      .filter((item) => item !== "" && item.length <= MAX_SUGGESTION_LENGTH)
-      .slice(0, 3);
+    return JSON.parse(text.slice(start, end + 1));
   } catch {
-    return [];
+    return undefined;
   }
 }
 
+// Keep up to 3 good follow-up questions from a list.
+function cleanSuggestions(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().replace(/\s+/g, " "))
+    .filter((item) => item !== "" && item.length <= MAX_SUGGESTION_LENGTH)
+    .slice(0, 3);
+}
+
+// Check a media label from the model. Anything wrong (unknown kind, empty prompt, ...) gives null.
+function cleanMedia(value: unknown, withSpeech: boolean): BranchMedia | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { kind, prompt, lyrics } = value as { kind?: unknown; prompt?: unknown; lyrics?: unknown };
+  if (kind !== "image" && kind !== "music" && !(kind === "speech" && withSpeech)) return null;
+  if (typeof prompt !== "string" || prompt.trim() === "") return null;
+  const media: BranchMedia = { kind, prompt: prompt.trim().slice(0, MAX_MEDIA_PROMPT_LENGTH) };
+  if (kind === "music") {
+    const words = typeof lyrics === "string" ? lyrics.trim() : "";
+    media.lyrics = words === "" ? NO_LYRICS : words.slice(0, MAX_MEDIA_LYRICS_LENGTH);
+  }
+  return media;
+}
+
+// Read the follow-up answer: { "suggestions": [...], "media": ... }. A plain JSON array (the answer
+// before FRG-123) still works: suggestions only. Broken JSON gives no suggestions and media null.
+function parseFollowUp(text: string, withSpeech: boolean): { suggestions: string[]; media: BranchMedia | null } {
+  const object = parseJsonPart(text, "{", "}");
+  if (typeof object === "object" && object !== null && !Array.isArray(object)) {
+    const { suggestions, media } = object as { suggestions?: unknown; media?: unknown };
+    return { suggestions: cleanSuggestions(suggestions), media: cleanMedia(media, withSpeech) };
+  }
+  return { suggestions: cleanSuggestions(parseJsonPart(text, "[", "]")), media: null };
+}
+
 // What an engine made for one node.
-type AnswerParts = { answer: string; suggestions: string[]; inputTokens: number; outputTokens: number; error: string | null; note: string | null };
+type AnswerParts = {
+  answer: string;
+  suggestions: string[];
+  media: BranchMedia | null;
+  inputTokens: number;
+  outputTokens: number;
+  error: string | null;
+  note: string | null;
+};
 
 // The page closes the request (a reload, or leaving the page): stop asking the model.
 type StopState = { stopped: boolean; current: { abort(): void } | null };
@@ -431,6 +496,7 @@ export async function addNodeHandler(req: Request, res: Response) {
         model,
         modelLabel: labelOf(model),
         suggestions: [],
+        media: null,
         x,
         y,
         status: "streaming",
@@ -462,16 +528,18 @@ export async function addNodeHandler(req: Request, res: Response) {
     // Only counts, never the text: this shows that a node only gets its own path.
     console.log(`Branch: answering with ${node.model}. The context has ${messages.length} messages (a path of ${path.length} nodes).`);
 
+    const withSpeech = await speechPresetExists();
     const parts =
       node.model === "claude"
-        ? await claudeAnswer(messages, usedBefore, sendEvent, stop)
-        : await localAnswer(messages, sendEvent, stop);
+        ? await claudeAnswer(messages, usedBefore, withSpeech, sendEvent, stop)
+        : await localAnswer(messages, withSpeech, sendEvent, stop);
     if (stop.stopped && !parts.error) parts.error = "Stopped: the page was closed before the answer was done.";
 
     const finished: BranchNode = {
       ...node,
       answer: parts.answer,
       suggestions: parts.suggestions,
+      media: parts.media,
       status: parts.error && parts.answer === "" ? "error" : stop.stopped ? "error" : "done",
       error: parts.error,
       note: parts.note,
@@ -513,10 +581,11 @@ export async function addNodeHandler(req: Request, res: Response) {
 // Qwen in llama-server. If the path is too long, the oldest nodes are left out (localHistory) and the node gets a note.
 async function localAnswer(
   messages: { role: "user" | "assistant"; text: string }[],
+  withSpeech: boolean,
   sendEvent: (event: string, data: unknown) => void,
   stop: StopState,
 ): Promise<AnswerParts> {
-  const parts: AnswerParts = { answer: "", suggestions: [], inputTokens: 0, outputTokens: 0, error: null, note: null };
+  const parts: AnswerParts = { answer: "", suggestions: [], media: null, inputTokens: 0, outputTokens: 0, error: null, note: null };
   const controller = new AbortController();
   stop.current = controller;
   try {
@@ -536,13 +605,13 @@ async function localAnswer(
       parts.error = "The answer was too long and was cut off. Ask for a shorter answer.";
       return parts;
     }
-    // The follow-up questions. They never make the node fail.
+    // The follow-up questions and the media label. They never make the node fail.
     if (!stop.stopped && parts.answer.trim() !== "") {
       try {
         const request: LocalMessage[] = [
           ...history.messages,
           { role: "assistant", content: parts.answer },
-          { role: "user", content: SUGGESTION_REQUEST },
+          { role: "user", content: followUpRequest(withSpeech) },
         ];
         let text = "";
         const more = await streamLocalReply(request, controller.signal, (piece) => {
@@ -550,7 +619,7 @@ async function localAnswer(
         });
         parts.inputTokens += more.inputTokens;
         parts.outputTokens += more.outputTokens;
-        parts.suggestions = parseSuggestions(text);
+        ({ suggestions: parts.suggestions, media: parts.media } = parseFollowUp(text, withSpeech));
       } catch (error) {
         if (!stop.stopped) console.warn(`Warning: Qwen could not suggest follow-up questions. ${safeLogText(error)}`);
       }
@@ -565,10 +634,11 @@ async function localAnswer(
 async function claudeAnswer(
   messages: { role: "user" | "assistant"; text: string }[],
   usedBefore: number,
+  withSpeech: boolean,
   sendEvent: (event: string, data: unknown) => void,
   stop: StopState,
 ): Promise<AnswerParts> {
-  const parts: AnswerParts = { answer: "", suggestions: [], inputTokens: 0, outputTokens: 0, error: null, note: null };
+  const parts: AnswerParts = { answer: "", suggestions: [], media: null, inputTokens: 0, outputTokens: 0, error: null, note: null };
   const api = client!;
   const apiMessages: Anthropic.Beta.BetaMessageParam[] = messages.map((m) => ({ role: m.role, content: m.text }));
   let roundInput = 0;
@@ -617,21 +687,21 @@ async function claudeAnswer(
     return parts;
   }
 
-  // The follow-up questions. They never make the node fail. Skipped when the daily limit is reached.
+  // The follow-up questions and the media label. They never make the node fail. Skipped when the daily limit is reached.
   const limit = dailyTokenLimit();
   if (stop.stopped || parts.answer.trim() === "" || (limit > 0 && usedBefore + parts.inputTokens + parts.outputTokens >= limit)) return parts;
   try {
     const result = await api.beta.messages.create({
       model: CLAUDE_MODEL,
-      max_tokens: MAX_SUGGESTION_TOKENS,
+      max_tokens: MAX_FOLLOW_UP_TOKENS,
       system: SYSTEM_PROMPT,
-      messages: [...apiMessages, { role: "assistant", content: parts.answer }, { role: "user", content: SUGGESTION_REQUEST }],
+      messages: [...apiMessages, { role: "assistant", content: parts.answer }, { role: "user", content: followUpRequest(withSpeech) }],
       ...fallbackOptions(),
     });
     parts.inputTokens += result.usage.input_tokens + (result.usage.cache_creation_input_tokens ?? 0) + (result.usage.cache_read_input_tokens ?? 0);
     parts.outputTokens += result.usage.output_tokens;
     const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-    parts.suggestions = parseSuggestions(text);
+    ({ suggestions: parts.suggestions, media: parts.media } = parseFollowUp(text, withSpeech));
   } catch (error) {
     console.warn(`Warning: Claude could not suggest follow-up questions. ${safeLogText(error)}`);
   }

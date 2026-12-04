@@ -85,6 +85,8 @@ export type Preset = {
   // Make the voice fit the video (FRG-85): the audio input, and the real video length of the
   // workflow in seconds. A longer voice is cut, and a shorter one gets silence at the end.
   audioFit?: { input: string; seconds: number };
+  // A text-to-speech preset (FRG-123): type "audio" with "speech": true. Branch then offers "speech".
+  speech?: boolean;
 };
 
 // A ComfyUI workflow in API format: node id -> node.
@@ -108,6 +110,7 @@ export type PresetSummary = {
   estimatedSeconds: number | null;
   totalLengths: number[]; // Empty: the preset makes single clips only (FRG-56).
   audioFit: { input: string; seconds: number } | null; // The page warns before Generate if a voice is longer (FRG-86).
+  speech: boolean; // A text-to-speech preset (FRG-123).
   inputs: {
     key: string;
     label: string;
@@ -317,6 +320,7 @@ export async function listPresets(): Promise<PresetSummary[]> {
         estimatedSeconds: preset.estimatedSeconds ?? null,
         totalLengths: preset.totalLengths ?? [],
         audioFit: preset.audioFit ?? null,
+        speech: preset.type === "audio" && preset.speech === true,
         inputs: preset.inputs.map(({ key, label, kind, default: defaultValue, min, max, step, options, unit, note }) => ({
           key,
           label,
