@@ -204,6 +204,13 @@ export function activeJobs(): (Job & { progress: Progress | null })[] {
     .map((live) => ({ ...live.job, progress: progressOf(live) }));
 }
 
+// A job the backend follows now (unfinished, or finished in the last hour), with its progress.
+// null when it is not in memory. Used by the Branch canvas (FRG-124).
+export function followedJob(id: string): { job: Job; progress: Progress | null } | null {
+  const live = liveJobs.get(id);
+  return live ? { job: live.job, progress: progressOf(live) } : null;
+}
+
 // ---- Following jobs in ComfyUI ----
 
 // ComfyUI has finished the job (or does not know it): copy the result and mark the job done or failed.
