@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, GitBranch, Maximize, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { AudioLines, ChevronDown, Download, GitBranch, ImageIcon, Maximize, Maximize2, Minimize2, Music, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import type { Project } from "./App";
 import { askConfirm, askText } from "./dialogs";
+import { describeProgress } from "./Generate";
+import type { Preset, Progress } from "./Generate";
 import Markdown from "./markdown";
+import Media, { ModelPreview } from "./Media";
+import type { OutputKind } from "./Media";
+import { loadPresets } from "./SendToMenu";
 import { Badge, btn, FIELD, ICON, ICON_BUTTON, Loading, Notice } from "./ui";
 
 // The Branch page (FRG-122, ticket: docs/tickets/FRG-122_Branch_canvas_tickets.md).
@@ -18,9 +23,22 @@ import { Badge, btn, FIELD, ICON, ICON_BUTTON, Loading, Notice } from "./ui";
 type ModelId = "qwen" | "claude";
 type BranchModel = { id: ModelId; label: string; ready: boolean; problem?: string };
 type CanvasSummary = { id: string; title: string; projectId: string; model: ModelId; updatedAt: string };
+// FRG-123: a prompt for a picture, music or speech that the answer holds. null: none.
+type MediaKind = "image" | "music" | "speech";
+type MediaLabel = { kind: MediaKind; prompt: string; lyrics?: string };
+// FRG-124: the job of a media node. null: the job is gone.
+type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+type NodeJob = { status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
 type BranchNode = {
   id: string;
   parentId: string | null;
+  // "media": a node that made a job from a preset (FRG-124). Its prompt is the generation prompt.
+  kind: "text" | "media";
+  media: MediaLabel | null;
+  presetId?: string;
+  jobId?: string;
+  inputs?: Record<string, unknown>;
+  job?: NodeJob | null;
   prompt: string;
   answer: string;
   model: ModelId;
@@ -49,6 +67,24 @@ const GAP_Y = 80; // Between a parent and its children.
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2;
 const MAX_PROMPT_LENGTH = 8000;
+// Follow running jobs this often (FRG-125). Never more than once a second.
+const JOB_POLL_MS = 1000;
+
+// The preset each media kind uses when the list has it (FRG-125). Otherwise the first that fits.
+const DEFAULT_PRESET: Record<MediaKind, string> = { image: "text-to-image-basic", music: "music-ace-step-xl", speech: "" };
+const CREATE_TITLE: Record<MediaKind, string> = { image: "Create image", music: "Create music", speech: "Create speech" };
+
+// The presets that fit a media kind: text in, no start picture.
+function presetsFor(kind: MediaKind, presets: Preset[]): Preset[] {
+  return presets.filter((preset) => {
+    if (preset.inputs.some((input) => input.kind === "image")) return false;
+    if (kind === "image") return preset.type === "image";
+    if (kind === "music") return preset.type === "audio" && !preset.speech;
+    return preset.type === "audio" && preset.speech === true;
+  });
+}
+
+const isRunning = (job: NodeJob | null | undefined) => job?.status === "queued" || job?.status === "running";
 
 function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
@@ -256,6 +292,86 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
   const nodes = canvas?.nodes ?? [];
   const heightOf = (id: string) => heights[id] ?? DEFAULT_HEIGHT;
   const asking = pending !== null || nodes.some((n) => n.status === "streaming");
+  // The presets, for the Create box and Try again (FRG-125).
+  const [presets, setPresets] = useState<Preset[]>([]);
+  // A Create or Try again is on its way to the backend.
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    loadPresets().then(setPresets);
+  }, []);
+
+  // Follow the jobs of media nodes, only while one of them is waiting or running (FRG-125).
+  // The same way the Generate page follows its job: GET /api/jobs/<id>, with its progress.
+  const runningJobs = nodes.flatMap((n) => (n.kind === "media" && n.jobId && isRunning(n.job) ? [n.jobId] : [])).join(",");
+  useEffect(() => {
+    if (runningJobs === "") return;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return; // The last round has not answered yet.
+      busy = true;
+      try {
+        for (const id of runningJobs.split(",")) {
+          const response = await fetch(`/api/jobs/${id}`).catch(() => null);
+          if (!response?.ok) continue;
+          const job = await response.json();
+          const info: NodeJob = {
+            status: job.status,
+            progress: job.progress ?? null,
+            outputUrl: job.status === "done" ? job.imageUrl : null,
+            outputKind: job.status === "done" ? (job.outputKind ?? null) : null,
+            error: job.error ?? null,
+          };
+          setCanvas((c) => c && { ...c, nodes: c.nodes.map((n) => (n.jobId === id ? { ...n, job: info } : n)) });
+        }
+      } finally {
+        busy = false;
+      }
+    }, JOB_POLL_MS);
+    return () => clearInterval(timer);
+  }, [runningJobs]);
+
+  // Make a media node below `parent` with a preset (the FRG-124 route).
+  async function createMedia(parent: BranchNode, presetId: string, inputs: Record<string, unknown>) {
+    if (creating || asking) return;
+    setCreating(true);
+    setNotice(null);
+    try {
+      const place = placeChild(parent);
+      const response = await fetch(`/api/branch/nodes/${parent.id}/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ presetId, inputs, x: place.x, y: place.y }),
+      });
+      if (!response.ok) throw new Error(await errorOf(response));
+      const { node } = await response.json();
+      setCanvas((c) => c && { ...c, nodes: [...c.nodes, node] });
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The backend cannot be reached.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  // Try again after a failed job: a new media node next to it, with the same preset and values and a new seed.
+  function retry(node: BranchNode) {
+    const parent = node.parentId ? nodes.find((n) => n.id === node.parentId) : undefined;
+    if (!parent || !node.presetId) return;
+    const seedKeys = presets.find((p) => p.id === node.presetId)?.inputs.filter((input) => input.kind === "seed").map((input) => input.key) ?? [];
+    const inputs = Object.fromEntries(Object.entries(node.inputs ?? {}).filter(([key]) => !seedKeys.includes(key)));
+    createMedia(parent, node.presetId, inputs);
+  }
+
+  // Cancel a waiting or running job (the cancel route of the jobs).
+  async function cancelJob(node: BranchNode) {
+    const response = await fetch(`/api/jobs/${node.jobId}/cancel`, { method: "POST" }).catch(() => null);
+    if (!response?.ok) {
+      setNotice(response ? await errorOf(response) : "The backend cannot be reached.");
+      return;
+    }
+    const job = await response.json();
+    setCanvas((c) => c && { ...c, nodes: c.nodes.map((n) => (n.id === node.id ? { ...n, job: { status: job.status, progress: null, outputUrl: null, outputKind: null, error: job.error ?? null } } : n)) });
+  }
 
   // Load the canvas with all its nodes.
   useEffect(() => {
@@ -528,6 +644,11 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
             onPointerDown={(event) => startNodeDrag(event, node)}
             onBranch={(text) => setComposer({ parentId: node.id, text })}
             canBranch={!asking && node.status !== "streaming"}
+            presets={presets}
+            canCreate={!asking && !creating}
+            onCreate={(presetId, inputs) => createMedia(node, presetId, inputs)}
+            onCancelJob={() => cancelJob(node)}
+            onRetry={() => retry(node)}
           />
         ))}
 
@@ -634,9 +755,14 @@ type NodeCardProps = {
   onPointerDown: (event: ReactPointerEvent) => void;
   onBranch: (text: string) => void; // Opens the question box under this node, with this text.
   canBranch: boolean;
+  presets: Preset[];
+  canCreate: boolean;
+  onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // The Create box (FRG-125).
+  onCancelJob: () => void; // Media nodes: cancel the running job.
+  onRetry: () => void; // Media nodes: a new node with the same values, after a failed job.
 };
 
-function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCardProps) {
+function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets, canCreate, onCreate, onCancelJob, onRetry }: NodeCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const onHeightRef = useRef(onHeight);
   onHeightRef.current = onHeight;
@@ -670,7 +796,8 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
       style={{ left: node.x, top: node.y, width: NODE_WIDTH }}
     >
       <div className="mb-2 flex items-center gap-2">
-        <Badge tone={node.model === "qwen" ? "accent" : "special"}>{node.modelLabel}</Badge>
+        <Badge tone={node.kind === "media" ? "neutral" : node.model === "qwen" ? "accent" : "special"}>{node.modelLabel}</Badge>
+        {node.kind === "media" && <JobBadge job={node.job} />}
         {node.status === "streaming" && <span className="text-xs text-ink-3">Answering...</span>}
         {(overflows || expanded) && (
           <button
@@ -685,7 +812,11 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
           </button>
         )}
       </div>
-      <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
+      {node.kind === "media" ? (
+        <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} />
+      ) : (
+        <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
+      )}
       {(node.answer || node.status === "streaming") && (
         <div
           ref={answerRef}
@@ -699,6 +830,9 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
       )}
       {node.note && <div className="mt-2 text-xs text-ink-3">{node.note}</div>}
       {node.error && <div className="mt-2 text-xs text-danger">{node.error}</div>}
+      {node.kind !== "media" && node.media && node.status === "done" && (
+        <CreateBox key={`${node.media.kind}:${node.media.prompt}`} media={node.media} presets={presets} disabled={!canCreate} onCreate={onCreate} />
+      )}
       {node.status !== "streaming" && node.suggestions.length > 0 && (
         <div className="mt-3 flex flex-col items-start gap-1.5">
           {node.suggestions.map((suggestion) => (
@@ -722,6 +856,188 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch }: NodeCa
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+// ---- Media (FRG-125) ----
+
+// The "Create image" (music, speech) box under an answer with a media label. The prompt (and the
+// lyrics for music) can be edited before Create. Each Create makes a new media node below.
+type CreateBoxProps = {
+  media: MediaLabel;
+  presets: Preset[];
+  disabled: boolean;
+  onCreate: (presetId: string, inputs: Record<string, unknown>) => void;
+};
+
+function CreateBox({ media, presets, disabled, onCreate }: CreateBoxProps) {
+  const [prompt, setPrompt] = useState(media.prompt);
+  const [lyrics, setLyrics] = useState(media.lyrics ?? "[instrumental]");
+  const fitting = presetsFor(media.kind, presets);
+  const [chosen, setChosen] = useState("");
+  const preset = fitting.find((p) => p.id === chosen) ?? fitting.find((p) => p.id === DEFAULT_PRESET[media.kind]) ?? fitting[0];
+  const Icon = media.kind === "image" ? ImageIcon : media.kind === "music" ? Music : AudioLines;
+
+  function create() {
+    if (!preset || prompt.trim() === "") return;
+    // The prompt goes into the preset's first text input. For music, the lyrics go into the input
+    // named "lyrics", or else the second text input.
+    const texts = preset.inputs.filter((input) => input.kind === "text");
+    const inputs: Record<string, unknown> = {};
+    if (texts[0]) inputs[texts[0].key] = prompt.trim();
+    const lyricsInput = texts.find((input) => input.key === "lyrics") ?? texts[1];
+    if (media.kind === "music" && lyricsInput) inputs[lyricsInput.key] = lyrics.trim() || "[instrumental]";
+    onCreate(preset.id, inputs);
+  }
+
+  return (
+    <div className="mt-3 rounded-[10px] border border-line p-2.5">
+      <div className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-ink">
+        <Icon size={14} strokeWidth={1.5} />
+        {CREATE_TITLE[media.kind]}
+      </div>
+      <textarea
+        aria-label="Prompt"
+        value={prompt}
+        onChange={(event) => setPrompt(event.target.value)}
+        rows={3}
+        data-scroll=""
+        className={`${FIELD} resize-y py-1.5 text-[13px]`}
+      />
+      {media.kind === "music" && (
+        <textarea
+          aria-label="Lyrics"
+          value={lyrics}
+          onChange={(event) => setLyrics(event.target.value)}
+          rows={2}
+          data-scroll=""
+          placeholder="Lyrics, or [instrumental]"
+          className={`${FIELD} mt-1.5 resize-y py-1.5 text-[13px]`}
+        />
+      )}
+      <div className="mt-2 flex items-center gap-2">
+        {fitting.length > 0 ? (
+          <div className="relative min-w-0 flex-1">
+            <select
+              aria-label="Preset"
+              value={preset?.id ?? ""}
+              onChange={(event) => setChosen(event.target.value)}
+              className="h-8 w-full cursor-pointer appearance-none truncate rounded-[10px] border border-line bg-card pr-7 pl-2.5 text-xs text-ink-2 outline-none hover:border-line-strong focus:border-accent focus:ring-3 focus:ring-focus-ring"
+            >
+              {fitting.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />
+          </div>
+        ) : (
+          <span className="min-w-0 flex-1 text-xs text-ink-3">{presets.length === 0 ? "Loading presets..." : "No preset fits."}</span>
+        )}
+        <button type="button" onClick={create} disabled={disabled || !preset || prompt.trim() === ""} className={btn("primary", "xs")}>
+          Create
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const JOB_STATUS_TEXT: Record<JobStatus, string> = { queued: "Waiting", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled" };
+
+// The status of a media node's job, next to the preset name.
+function JobBadge({ job }: { job: NodeJob | null | undefined }) {
+  if (!job) return <Badge tone="muted">Job not found</Badge>;
+  const tone = job.status === "done" ? "success" : job.status === "failed" ? "danger" : job.status === "cancelled" ? "muted" : "info";
+  return <Badge tone={tone}>{JOB_STATUS_TEXT[job.status]}</Badge>;
+}
+
+// The body of a media node: its prompt, then the progress, the result, or what went wrong.
+function MediaBody({ node, onCancel, onRetry, canRetry }: { node: BranchNode; onCancel: () => void; onRetry: () => void; canRetry: boolean }) {
+  const [showAll, setShowAll] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [open3d, setOpen3d] = useState(false);
+  const job = node.job;
+  const longPrompt = node.prompt.length > 140;
+
+  return (
+    <>
+      {node.prompt && (
+        <div className="text-[13px] text-ink-2">
+          <span className={`whitespace-pre-wrap ${showAll ? "" : "line-clamp-3"}`}>{node.prompt}</span>
+          {longPrompt && (
+            <button type="button" onClick={() => setShowAll(!showAll)} className="mt-0.5 cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-3 hover:text-ink">
+              {showAll ? "Show less" : "Show more"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {job && isRunning(job) && (
+        <JobProgress
+          progress={job.progress}
+          cancelling={cancelling}
+          onCancel={async () => {
+            setCancelling(true);
+            await onCancel();
+            setCancelling(false);
+          }}
+        />
+      )}
+
+      {job?.status === "done" && job.outputUrl && (
+        <div className="mt-3">
+          {/* data-nodrag: the players and the 3D view keep their own mouse use. */}
+          <div data-nodrag className="overflow-hidden rounded-[10px] bg-frame">
+            {job.outputKind === "audio" ? (
+              <audio src={job.outputUrl} controls preload="metadata" className="block w-full" />
+            ) : job.outputKind === "3d" ? (
+              <ModelPreview url={job.outputUrl} alt={node.prompt} open={open3d} onToggle={() => setOpen3d(!open3d)} style={{ width: "100%", height: 240 }} />
+            ) : (
+              <Media url={job.outputUrl} kind={job.outputKind ?? "image"} mode="full" alt={node.prompt} style={{ display: "block", width: "100%", height: "auto" }} />
+            )}
+          </div>
+          <div className="mt-2 flex justify-end">
+            <a href={job.outputUrl} download className={`${btn("secondary", "xs")} no-underline`}>
+              <Download size={14} strokeWidth={1.5} />
+              Download
+            </a>
+          </div>
+        </div>
+      )}
+
+      {job?.status === "failed" && (
+        <div className="mt-2">
+          <div className="text-xs text-danger">{job.error ?? "The job failed."}</div>
+          <button type="button" onClick={onRetry} disabled={!canRetry} className={`${btn("secondary", "xs")} mt-2`}>
+            <RotateCcw size={14} strokeWidth={1.5} />
+            Try again
+          </button>
+        </div>
+      )}
+      {job?.status === "cancelled" && <div className="mt-2 text-xs text-ink-3">Cancelled.</div>}
+      {job === null && <div className="mt-2 text-xs text-ink-3">This job is not in the job list any more.</div>}
+    </>
+  );
+}
+
+// Where a running job is: a bar (or "waiting" text) and Cancel.
+function JobProgress({ progress, cancelling, onCancel }: { progress: Progress | null; cancelling: boolean; onCancel: () => void }) {
+  const { text, percent } = describeProgress(progress);
+  return (
+    <div className="mt-3 rounded-[10px] bg-frame p-2.5">
+      <div className="h-1.5 overflow-hidden rounded-full bg-line">
+        <div className={`h-full rounded-full bg-primary ${percent === null ? "w-1/3 animate-pulse" : ""}`} style={percent === null ? undefined : { width: `${percent}%` }} />
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-xs text-ink-2">{text}</span>
+        {progress?.state !== "finishing" && (
+          <button type="button" onClick={onCancel} disabled={cancelling} className={btn("ghost", "xs")}>
+            {cancelling ? "Cancelling..." : "Cancel"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
