@@ -61,6 +61,7 @@ export type Preset = {
   type: string;
   inputs: PresetInput[];
   sendToLabel?: string; // Name in the "Send to" menu (FRG-26). Empty: the preset name.
+  speech?: boolean; // A text-to-speech preset (FRG-123). Branch offers "Create speech" with it.
   // From preset.json (FRG-32). Empty or null when preset.json does not say.
   model: string;
   licence: string;
@@ -1028,8 +1029,8 @@ export function ProgressView({ progress, onCancel, cancelling }: ProgressViewPro
   );
 }
 
-// The text and bar (null: a spinner) for where a job is.
-function describeProgress(progress: Progress | null): { text: string; percent: number | null } {
+// The text and bar (null: a spinner) for where a job is. Also used by the Branch page (FRG-125).
+export function describeProgress(progress: Progress | null): { text: string; percent: number | null } {
   // "Make a longer video" (FRG-56): "Clip 2 of 3", then that clip's own progress.
   if (progress?.state === "chain") {
     const inner = progress.inner ? describeProgress(progress.inner) : { text: "Starting...", percent: null };

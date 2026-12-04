@@ -648,7 +648,9 @@ export async function generateHandler(req: Request, res: Response) {
     if (!canvas) throw CANVAS_NOT_FOUND();
     const count = await withNodes((c) => c.countDocuments({ canvasId: canvas.id }));
     if (count >= MAX_NODES) throw new HttpError(400, `A canvas can have at most ${MAX_NODES} nodes. Start a new canvas.`);
+    // The folder name is the preset id: preset.json does not always have an "id" (see checkPreset).
     const { preset } = await loadPreset(req.body?.presetId);
+    const presetId = req.body.presetId as string; // Checked by loadPreset.
     if (localAnswers > 0) throw new HttpError(409, QWEN_WRITING_MESSAGE);
 
     // The parent's finished picture becomes the start image.
@@ -677,7 +679,7 @@ export async function generateHandler(req: Request, res: Response) {
     }
 
     // The job, the same way as POST /api/jobs.
-    const made = await newJob({ presetId: preset.id, inputs: values, sourceJobId, projectId: canvas.projectId, createdBy: userId });
+    const made = await newJob({ presetId, inputs: values, sourceJobId, projectId: canvas.projectId, createdBy: userId });
     const failedStatus = await queueJob(made.live, made.workflow);
     if (failedStatus !== null) throw new HttpError(failedStatus, made.live.job.error ?? "ComfyUI did not accept the job.");
 
@@ -691,7 +693,7 @@ export async function generateHandler(req: Request, res: Response) {
       userId,
       parentId,
       kind: "media",
-      presetId: preset.id,
+      presetId,
       jobId: made.live.job.id,
       inputs: used,
       prompt: typeof promptValue === "string" ? promptValue : "",
@@ -711,7 +713,7 @@ export async function generateHandler(req: Request, res: Response) {
     };
     await withNodes((c) => c.insertOne({ ...node }));
     await withCanvases((c) => c.updateOne({ id: canvas.id, userId }, { $set: { updatedAt: node.createdAt } }));
-    console.log(`Branch: made a media node with the preset ${preset.id}.`);
+    console.log(`Branch: made a media node with the preset ${presetId}.`);
     res.status(201).json({ node: (await withJobInfo([node]))[0] });
   } catch (error) {
     sendError(res, error);
