@@ -406,6 +406,13 @@ export type BranchNode = {
   // FRG-123: the answer holds a prompt for a picture, music or speech. null: it does not.
   // Missing on nodes made before FRG-123: read it as null.
   media?: BranchMedia | null;
+  // FRG-124: "media" nodes make a job from a preset. Missing on older nodes: read it as "text".
+  // A media node's `prompt` is the generation prompt, its `answer` is empty, and its `status` is
+  // the node's own ("done" once the job is sent). The job has its own status.
+  kind?: "text" | "media";
+  presetId?: string; // Media nodes only.
+  jobId?: string; // Media nodes only: the job in the jobs collection.
+  inputs?: Record<string, unknown>; // Media nodes only: the values sent to the preset (names, never file data).
   x: number; // Where the node is on the canvas.
   y: number;
   status: "streaming" | "done" | "error";
@@ -771,6 +778,14 @@ export async function findUsedIn(id: string): Promise<Job[]> {
 }
 
 // Jobs that were waiting or running. Used once when the backend starts (see recoverJobs in jobs.ts).
+// Several jobs by id, in one call (FRG-124: the jobs of a Branch canvas's media nodes).
+// Throws when MongoDB cannot be reached: the caller decides what to do.
+export async function findJobsByIds(ids: string[]): Promise<Job[]> {
+  if (ids.length === 0) return [];
+  const jobs = await getJobsCollection();
+  return (await jobs.find({ id: { $in: ids } }, { projection: { _id: 0 } }).toArray()).map(withOutputKind);
+}
+
 export async function findActiveJobs(): Promise<Job[]> {
   const jobs = await getJobsCollection();
   return await jobs.find({ status: { $in: ["queued", "running"] } }, { projection: { _id: 0 } }).toArray();

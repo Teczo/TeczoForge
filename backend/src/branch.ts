@@ -2,9 +2,13 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { Request, Response } from "express";
 import type { Collection } from "mongodb";
 import { HttpError } from "./httpError.js";
-import { getBranchCanvasesCollection, getBranchNodesCollection, getChatUsageCollection } from "./db.js";
-import type { BranchCanvas, BranchMedia, BranchNode, ChatMessage, ChatUsage } from "./db.js";
-import { listPresets } from "./presets.js";
+import { findJobsByIds, getBranchCanvasesCollection, getBranchNodesCollection, getChatUsageCollection } from "./db.js";
+import type { BranchCanvas, BranchMedia, BranchNode, ChatMessage, ChatUsage, Job, JobStatus } from "./db.js";
+import { listPresets, loadPreset } from "./presets.js";
+import { findAnyJob, followedJob, newJob, queueJob } from "./jobs.js";
+import type { Progress } from "./jobs.js";
+import type { OutputKind } from "./outputKinds.js";
+import { copyOutputToInputs } from "./upload.js";
 import { checkProjectId } from "./projects.js";
 import { CLAUDE_MODEL, claudeClient as client, claudeErrorMessage, fallbackOptions, NOT_SET_UP_MESSAGE, safeLogText } from "./claudeClient.js";
 import { LOCAL_IDLE_MINUTES, LOCAL_LABEL, localChatProblem, localErrorMessage, localHistory, streamLocalReply } from "./localChatClient.js";
@@ -75,6 +79,8 @@ async function speechPresetExists(): Promise<boolean> {
     return false;
   }
 }
+
+const QWEN_WRITING_MESSAGE = "Qwen is writing an answer. Try again when it is done.";
 
 const LEFT_OUT_NOTE = "The oldest questions on this path were left out, because they do not fit in the local model.";
 
@@ -256,8 +262,7 @@ export async function getCanvasHandler(req: Request, res: Response) {
     const canvas = await withCanvases((c) => c.findOne({ id, userId }, { projection: { _id: 0 } }));
     if (!canvas) throw CANVAS_NOT_FOUND(); // Also for someone else's canvas: we do not say it exists.
     const nodes = await withNodes((c) => c.find({ canvasId: id }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray());
-    // Nodes made before FRG-123 have no media label: send null.
-    res.json({ ...canvas, nodes: nodes.map((node) => ({ ...node, media: node.media ?? null })) });
+    res.json({ ...canvas, nodes: await withJobInfo(nodes) });
   } catch (error) {
     sendError(res, error);
   }
@@ -326,9 +331,16 @@ function pathTo(parentId: string | null, nodes: BranchNode[]): BranchNode[] {
 }
 
 // The path as plain messages: each node is a question and its answer, then the new question.
+// A media node (FRG-124) is one short pair: what was made and with which preset. The result itself
+// (the picture, the sound, ...) is never sent to the model.
 function pathMessages(path: BranchNode[], prompt: string): { role: "user" | "assistant"; text: string }[] {
   const messages: { role: "user" | "assistant"; text: string }[] = [];
   for (const node of path) {
+    if (node.kind === "media") {
+      messages.push({ role: "user", text: `Make it with ${node.modelLabel}: ${node.prompt.trim() || "(no prompt)"}` });
+      messages.push({ role: "assistant", text: `(It was made with ${node.modelLabel}.)` });
+      continue;
+    }
     messages.push({ role: "user", text: node.prompt });
     messages.push({ role: "assistant", text: node.answer.trim() || "(No answer.)" });
   }
@@ -573,6 +585,136 @@ export async function addNodeHandler(req: Request, res: Response) {
     }
   } finally {
     if (localStarted) localAnswerEnds();
+  }
+}
+
+// ---- Media nodes (FRG-124) ----
+
+// What the page gets about the job of a media node.
+type NodeJob = { status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
+
+// The nodes as the page gets them. Older nodes get kind "text" and media null. Media nodes also get
+// `job`: its status, progress, and the finished file. All jobs are read in one database call; a job the
+// backend follows now is taken from memory, because that copy is the newest. null: the job is gone.
+async function withJobInfo(nodes: BranchNode[]): Promise<(BranchNode & { job?: NodeJob | null })[]> {
+  const ids = nodes.flatMap((node) => (node.kind === "media" && node.jobId ? [node.jobId] : []));
+  let saved: Job[];
+  try {
+    saved = await findJobsByIds(ids);
+  } catch (error) {
+    console.warn(`Warning: branch could not read the jobs. ${safeLogText(error)}`);
+    throw new HttpError(503, OFFLINE_MESSAGE);
+  }
+  const byId = new Map(saved.map((job) => [job.id, job]));
+  return nodes.map((node) => {
+    const base = { ...node, kind: node.kind ?? "text", media: node.media ?? null };
+    if (base.kind !== "media" || !node.jobId) return base;
+    const followed = followedJob(node.jobId);
+    const job = followed?.job ?? byId.get(node.jobId);
+    if (!job) return { ...base, job: null };
+    return {
+      ...base,
+      job: {
+        status: job.status,
+        progress: followed?.progress ?? null,
+        outputUrl: job.status === "done" ? job.imageUrl : null,
+        outputKind: job.status === "done" ? (job.outputKind ?? null) : null,
+        error: job.error,
+      },
+    };
+  });
+}
+
+// POST /api/branch/nodes/<id>/generate  Body: { "presetId": "text-to-image-basic", "inputs": { "prompt": "..." }, "x": 0, "y": 0 }
+// Make a job from a node, and save a child node ("media") linked to it. The parent can be any node.
+// If the parent is a media node with a finished picture and the preset has a start image, the
+// picture becomes the start image (the same way as "Send to"). The job goes into the canvas's project,
+// so it also shows in the Gallery. Answer (201): { "node": <the new media node, with job> }
+export async function generateHandler(req: Request, res: Response) {
+  try {
+    const userId: string = res.locals.username;
+    const parentId = checkId(req.params.id, "node");
+    const x = checkPosition(req.body?.x, "x");
+    const y = checkPosition(req.body?.y, "y");
+    const inputs: unknown = req.body?.inputs ?? {};
+    if (typeof inputs !== "object" || inputs === null || Array.isArray(inputs)) {
+      throw new HttpError(400, 'inputs must be an object, for example { "prompt": "a red car" }.');
+    }
+
+    const parent = await withNodes((c) => c.findOne({ id: parentId, userId }, { projection: { _id: 0 } }));
+    if (!parent) throw NODE_NOT_FOUND(); // Also for someone else's node: we do not say it exists.
+    if (parent.status === "streaming") throw new HttpError(409, "Wait until this answer is done, then make something from it.");
+    const canvas = await withCanvases((c) => c.findOne({ id: parent.canvasId, userId }, { projection: { _id: 0 } }));
+    if (!canvas) throw CANVAS_NOT_FOUND();
+    const count = await withNodes((c) => c.countDocuments({ canvasId: canvas.id }));
+    if (count >= MAX_NODES) throw new HttpError(400, `A canvas can have at most ${MAX_NODES} nodes. Start a new canvas.`);
+    const { preset } = await loadPreset(req.body?.presetId);
+    if (localAnswers > 0) throw new HttpError(409, QWEN_WRITING_MESSAGE);
+
+    // The parent's finished picture becomes the start image.
+    const values: Record<string, unknown> = { ...(inputs as Record<string, unknown>) };
+    let sourceJobId: string | undefined;
+    const imageInput = preset.inputs.find((input) => input.kind === "image");
+    if (imageInput && parent.kind === "media" && parent.jobId) {
+      const parentJob = await findAnyJob(parent.jobId);
+      if (parentJob?.status === "done" && parentJob.outputKind === "image" && parentJob.imageUrl) {
+        values[imageInput.key] = (await copyOutputToInputs(parentJob.imageUrl, true)).name;
+        sourceJobId = parentJob.id;
+      }
+    }
+
+    // The GPU: Qwen and a ComfyUI job are never on the GPU together. If Branch holds Qwen, let go of it
+    // first and wait until llama-server has stopped. Checked again here: an answer may have started meanwhile.
+    // If Chat or Translate holds it, ComfyUI refuses the job below with today's message.
+    if (localAnswers > 0) throw new HttpError(409, QWEN_WRITING_MESSAGE);
+    if (localModelUsers().includes("branch")) {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      await releaseLocalModel("branch");
+      console.log("Branch: let go of the local model, so a generation can use the GPU.");
+    }
+
+    // The job, the same way as POST /api/jobs.
+    const made = await newJob({ presetId: preset.id, inputs: values, sourceJobId, projectId: canvas.projectId, createdBy: userId });
+    const failedStatus = await queueJob(made.live, made.workflow);
+    if (failedStatus !== null) throw new HttpError(failedStatus, made.live.job.error ?? "ComfyUI did not accept the job.");
+
+    // The media node. Its prompt is the first text input of the preset (the generation prompt).
+    const used = (made.live.job.inputs ?? {}) as Record<string, unknown>;
+    const textInput = preset.inputs.find((input) => input.kind === "text");
+    const promptValue = textInput ? used[textInput.key] : undefined;
+    const node: BranchNode = {
+      id: crypto.randomUUID(),
+      canvasId: canvas.id,
+      userId,
+      parentId,
+      kind: "media",
+      presetId: preset.id,
+      jobId: made.live.job.id,
+      inputs: used,
+      prompt: typeof promptValue === "string" ? promptValue : "",
+      answer: "",
+      model: parent.model,
+      modelLabel: preset.name, // Shown on the node, and used in the context of questions below it.
+      suggestions: [],
+      media: null,
+      x,
+      y,
+      status: "done", // The node itself. The job has its own status.
+      error: null,
+      note: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      createdAt: new Date(),
+    };
+    await withNodes((c) => c.insertOne({ ...node }));
+    await withCanvases((c) => c.updateOne({ id: canvas.id, userId }, { $set: { updatedAt: node.createdAt } }));
+    console.log(`Branch: made a media node with the preset ${preset.id}.`);
+    res.status(201).json({ node: (await withJobInfo([node]))[0] });
+  } catch (error) {
+    sendError(res, error);
   }
 }
 

@@ -37,6 +37,7 @@ import { createProjectHandler, listProjectsHandler, updateProjectHandler } from 
 import {
   addNodeHandler,
   branchModelsHandler,
+  generateHandler,
   createCanvasHandler,
   deleteCanvasHandler,
   getCanvasHandler,
@@ -294,6 +295,7 @@ app.patch("/api/branch/canvases/:id", express.json(), updateCanvasHandler);
 app.delete("/api/branch/canvases/:id", deleteCanvasHandler);
 app.post("/api/branch/canvases/:id/nodes", express.json(), addNodeHandler);
 app.patch("/api/branch/nodes/:id", express.json(), moveNodeHandler);
+app.post("/api/branch/nodes/:id/generate", express.json(), generateHandler);
 
 // Serve finished files from data/outputs, each ending with its own content type (FRG-29).
 app.use(
