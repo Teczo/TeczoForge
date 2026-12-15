@@ -771,6 +771,33 @@ svg.lucide {
   }
 }
 
+/* "Thinking..." on the Branch page: the three dots rise one after the other. */
+.thinking span {
+  display: inline-block;
+  animation: thinking-dot 1.2s ease-in-out infinite;
+}
+
+.thinking span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.thinking span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes thinking-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
 .progress-bar {
   height: 6px;
   border-radius: 99px;
