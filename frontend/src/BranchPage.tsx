@@ -53,7 +53,7 @@ type BranchNode = {
 type CanvasData = CanvasSummary & { nodes: BranchNode[] };
 
 // A question that was sent, before the backend saved its node (for example while Qwen loads).
-type Pending = { parentId: string | null; prompt: string; x: number; y: number; status: string };
+type Pending = { parentId: string | null; prompt: string; x: number; y: number };
 
 // Where the user is looking: a world point (wx, wy) is drawn at (wx * zoom + x, wy * zoom + y).
 type View = { x: number; y: number; zoom: number };
@@ -535,7 +535,7 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
     const model = canvas.model;
     setNotice(null);
     setComposer(null);
-    setPending({ parentId, prompt, ...place, status: `Waiting for ${model === "qwen" ? "Qwen" : "Claude"}...` });
+    setPending({ parentId, prompt, ...place });
     const giveBack = () => {
       // The question was not saved: put it back in its box, so it can be sent again.
       if (parentId) setComposer({ parentId, text: prompt });
@@ -554,9 +554,7 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
       }
       let saved = false;
       await readEvents(response.body, (name, data) => {
-        if (name === "status") {
-          setPending((p) => p && { ...p, status: data.text }); // For example "Loading Qwen..."
-        } else if (name === "node") {
+        if (name === "node") {
           saved = true;
           setPending(null);
           setCanvas((c) => c && { ...c, nodes: [...c.nodes, data.node] });
@@ -656,7 +654,7 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
         {pending && (
           <div className="absolute rounded-[14px] border border-dashed border-line-strong bg-card p-4" style={{ left: pending.x, top: pending.y, width: NODE_WIDTH }}>
             <div className="text-sm font-medium whitespace-pre-wrap text-ink">{pending.prompt}</div>
-            <div className="mt-2 text-[13px] text-ink-3">{pending.status}</div>
+            <div className="mt-2 text-[13px] text-ink-3"><Thinking /></div>
           </div>
         )}
 
@@ -825,7 +823,7 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets,
           data-nodrag
           className={`chat-bubble mt-1 max-w-none cursor-text text-sm leading-relaxed text-ink-2 select-text ${expanded ? "" : "max-h-72 overflow-y-auto"}`}
         >
-          {node.answer ? <Markdown text={node.answer} /> : "..."}
+          {node.answer ? <Markdown text={node.answer} /> : <Thinking />}
         </div>
       )}
       {node.note && <div className="mt-2 text-xs text-ink-3">{node.note}</div>}
@@ -1160,5 +1158,17 @@ function MiniMap({ nodes, heightOf, view, areaSize, onJump }: MiniMapProps) {
         <rect x={frame.x} y={frame.y} width={seen.width * scale} height={seen.height * scale} rx={3} className="fill-accent-soft stroke-accent" strokeWidth={1} />
       </svg>
     </div>
+  );
+}
+
+// "Thinking" with three dots that rise one after the other, while an answer has not started yet.
+function Thinking() {
+  return (
+    <span className="thinking" role="status">
+      Thinking
+      <span aria-hidden="true">.</span>
+      <span aria-hidden="true">.</span>
+      <span aria-hidden="true">.</span>
+    </span>
   );
 }

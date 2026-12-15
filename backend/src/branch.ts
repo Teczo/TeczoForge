@@ -45,10 +45,20 @@ const MAX_FOLLOW_UP_TOKENS = 2500;
 const MAX_SUGGESTION_LENGTH = 200;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const SYSTEM_PROMPT =
-  "You are a helpful assistant inside TeczoForge, a private app of the Teczo team. " +
-  "The user explores ideas on a canvas: each question can branch into follow-ups. " +
-  "Answer the newest question clearly. Use short paragraphs or lists. Do not repeat earlier answers.";
+// The app (not the model) makes pictures and music: under an answer with a prompt in it, the user
+// gets a "Create image" (music, speech) box. So the model writes the prompt and never says it cannot.
+function systemPrompt(withSpeech: boolean): string {
+  const kinds = withSpeech ? "pictures, music and speech" : "pictures and music";
+  return [
+    "You are a helpful assistant inside TeczoForge, a private app of the Teczo team. " +
+      "The user explores ideas on a canvas: each question can branch into follow-ups. " +
+      "Answer the newest question clearly. Use short paragraphs or lists. Do not repeat earlier answers.",
+    `TeczoForge can make ${kinds} on the team's GPU. When the user asks you to make, create, draw or generate one, ` +
+      "do not say that you are a text model or that you cannot make it. Write one ready-to-use prompt for it " +
+      "(for music: short style tags and the lyrics). Under your answer the user gets a button that makes it from your prompt. " +
+      "Never say that it is being made or that it is finished.",
+  ].join("\n\n");
+}
 
 // The follow-up call (FRG-123): 3 follow-up questions, and a "media" label when the answer holds a
 // prompt for a picture, music or speech. Speech is only offered when a speech preset exists.
@@ -58,7 +68,7 @@ function followUpRequest(withSpeech: boolean): string {
     "Answer only with one JSON object, no other text, in this shape:",
     '{ "suggestions": ["...", "...", "..."], "media": null }',
     "suggestions: 3 short follow-up questions the user could ask next about this answer.",
-    `media: null, unless the user asked for a prompt or a description to make ${kinds}, or the answer is clearly one. Then media is:`,
+    `media: null, unless the user asked to make ${kinds}, or for a prompt or a description to make one, or the answer is clearly one. Then media is:`,
     '- a picture: { "kind": "image", "prompt": "<the picture prompt from the answer>" }',
     '- music: { "kind": "music", "prompt": "<the style as short comma-separated tags>", "lyrics": "<the lyrics from the answer, or [instrumental]>" }',
     ...(withSpeech ? ['- speech: { "kind": "speech", "prompt": "<the exact words to speak>" }'] : []),
@@ -413,7 +423,6 @@ type StopState = { stopped: boolean; current: { abort(): void } | null };
 // parentId null makes the first node (the root). A canvas has one root.
 // Problems found before the answer starts (not set up, limit reached, GPU busy, ...) are a normal JSON error.
 // Then the answer streams as SSE events:
-//   event: status       data: { "text": "Loading Qwen. ..." }  while the local model loads
 //   event: node         data: { "node": <the saved node, status "streaming"> }
 //   event: text         data: { "text": "<next piece>" }
 //   event: done         data: { "node": <the finished node, with suggestions> }
@@ -486,9 +495,8 @@ export async function addNodeHandler(req: Request, res: Response) {
         localAnswerStarts();
         localStarted = true;
         const state = await takeLocalModel("branch", () => {
-          // ComfyUI is free and the model starts to load: start the stream and say so.
+          // ComfyUI is free and the model starts to load: start the stream. The page shows "Thinking...".
           startStream();
-          sendEvent("status", { text: "Loading Qwen. The first time takes about a minute." });
         }).catch((error: unknown) => {
           throw new HttpError(503, error instanceof Error ? error.message : String(error));
         });
@@ -734,7 +742,7 @@ async function localAnswer(
   stop.current = controller;
   try {
     const asChat: ChatMessage[] = messages.map((m) => ({ role: m.role, text: m.text, createdAt: new Date(0), username: "" }));
-    const history = await localHistory(asChat, SYSTEM_PROMPT, (m) => m.text, LOCAL_HISTORY_LIMIT);
+    const history = await localHistory(asChat, systemPrompt(withSpeech), (m) => m.text, LOCAL_HISTORY_LIMIT);
     if (history.leftOut) {
       parts.note = LEFT_OUT_NOTE;
       console.log(`Branch: the path did not fit in Qwen. ${history.messages.length - 1} of ${messages.length} messages were sent.`);
@@ -791,7 +799,7 @@ async function claudeAnswer(
     const stream = api.beta.messages.stream({
       model: CLAUDE_MODEL,
       max_tokens: MAX_REPLY_TOKENS,
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(withSpeech),
       messages: apiMessages,
       cache_control: { type: "ephemeral" }, // Reuse the earlier part of the path: cheaper and faster.
       ...fallbackOptions(),
@@ -838,7 +846,7 @@ async function claudeAnswer(
     const result = await api.beta.messages.create({
       model: CLAUDE_MODEL,
       max_tokens: MAX_FOLLOW_UP_TOKENS,
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(withSpeech),
       messages: [...apiMessages, { role: "assistant", content: parts.answer }, { role: "user", content: followUpRequest(withSpeech) }],
       ...fallbackOptions(),
     });
