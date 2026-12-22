@@ -57,6 +57,10 @@ function systemPrompt(withSpeech: boolean): string {
       "do not say that you are a text model or that you cannot make it. Write one ready-to-use prompt for it " +
       "(for music: short style tags and the lyrics). Under your answer the user gets a button that makes it from your prompt. " +
       "Never say that it is being made or that it is finished.",
+    // FRG-126: a finished picture node has buttons to change it, or to make a video or a 3D model from it.
+    "Under a finished picture on the canvas, the user has buttons to change the picture, make a video from it, " +
+      "make a 3D model from it, or remove its background. When the user asks for one of these, tell them to use " +
+      "that button under the picture. Do not say that it cannot be done.",
   ].join("\n\n");
 }
 

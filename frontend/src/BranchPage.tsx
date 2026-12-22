@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import { AudioLines, ChevronDown, Download, GitBranch, ImageIcon, Maximize, Maximize2, Minimize2, Music, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { AudioLines, Box, ChevronDown, Download, Film, GitBranch, ImageIcon, Maximize, Maximize2, Minimize2, Music, Pencil, Plus, RotateCcw, Trash2, Wand2, X } from "lucide-react";
 import type { Project } from "./App";
 import { askConfirm, askText } from "./dialogs";
 import { describeProgress } from "./Generate";
@@ -82,6 +82,31 @@ function presetsFor(kind: MediaKind, presets: Preset[]): Preset[] {
     if (kind === "music") return preset.type === "audio" && !preset.speech;
     return preset.type === "audio" && preset.speech === true;
   });
+}
+
+// FRG-126: what can be made from a finished picture. One group per kind of result. The presets are
+// read from the list, so a new preset folder with a start image shows up here with no code change.
+type PictureAction = { id: string; label: string; presets: Preset[]; promptLabel: string | null };
+
+// A preset's first text input (the prompt), if it has one.
+const textInputOf = (preset: Preset) => preset.inputs.find((input) => input.kind === "text");
+
+function pictureActions(presets: Preset[]): PictureAction[] {
+  // Presets that take a start picture and need nothing else from the user that a node cannot give (no sound).
+  const usable = presets.filter((p) => p.inputs.some((i) => i.kind === "image") && !p.inputs.some((i) => i.kind === "audio"));
+  const actions: PictureAction[] = [];
+  const group = (id: string, label: string, promptLabel: string | null, list: Preset[]) => {
+    if (list.length > 0) actions.push({ id, label, presets: list, promptLabel });
+  };
+  const isPicture = (p: Preset) => p.type === "image" || p.type === "edit";
+  // "Change": picture presets with a prompt. Picture presets without a prompt (Remove background, ...) get a button each.
+  group("change", "Change", "What should change?", usable.filter((p) => isPicture(p) && textInputOf(p)));
+  group("video", "Video", "How should it move?", usable.filter((p) => p.type === "video"));
+  group("3d", "3D", null, usable.filter((p) => p.type === "3d"));
+  for (const p of usable.filter((p) => !["video", "3d"].includes(p.type) && !(isPicture(p) && textInputOf(p)))) {
+    group(p.id, p.sendToLabel || p.name, null, [p]);
+  }
+  return actions;
 }
 
 const isRunning = (job: NodeJob | null | undefined) => job?.status === "queued" || job?.status === "running";
@@ -353,7 +378,8 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
     }
   }
 
-  // Try again after a failed job: a new media node next to it, with the same preset and values and a new seed.
+  // Try again after a failed job, or Make another (FRG-126): a new media node next to it (a sibling),
+  // with the same preset and values and a new seed.
   function retry(node: BranchNode) {
     const parent = node.parentId ? nodes.find((n) => n.id === node.parentId) : undefined;
     if (!parent || !node.presetId) return;
@@ -811,7 +837,7 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets,
         )}
       </div>
       {node.kind === "media" ? (
-        <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} />
+        <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} presets={presets} onCreate={onCreate} />
       ) : (
         <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
       )}
@@ -942,6 +968,102 @@ function CreateBox({ media, presets, disabled, onCreate }: CreateBoxProps) {
   );
 }
 
+// FRG-126: the buttons under a finished picture: Change, Video, 3D, Remove background, ...
+// A button whose group has one preset and no prompt makes the child at once. Others open a small box
+// with a preset dropdown (more than one preset) and a prompt (only when the preset has one).
+function PictureActions({ presets, disabled, onCreate }: { presets: Preset[]; disabled: boolean; onCreate: (presetId: string, inputs: Record<string, unknown>) => void }) {
+  const actions = pictureActions(presets);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [chosen, setChosen] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const open = actions.find((a) => a.id === openId);
+  const preset = open && (open.presets.find((p) => p.id === chosen) ?? open.presets[0]);
+  const promptInput = preset && open?.promptLabel ? textInputOf(preset) : undefined;
+  if (actions.length === 0) return null;
+
+  function press(action: PictureAction) {
+    if (action.presets.length === 1 && !textInputOf(action.presets[0])) {
+      setOpenId(null);
+      onCreate(action.presets[0].id, {});
+      return;
+    }
+    setOpenId(openId === action.id ? null : action.id);
+    setChosen("");
+    setPrompt("");
+  }
+
+  function create() {
+    if (!preset) return;
+    if (promptInput && prompt.trim() === "") return;
+    onCreate(preset.id, promptInput ? { [promptInput.key]: prompt.trim() } : {});
+    setOpenId(null);
+  }
+
+  const Icon = (id: string) => (id === "3d" ? Box : id === "video" ? Film : id === "change" ? Wand2 : ImageIcon);
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="flex flex-wrap gap-1.5">
+        {actions.map((action) => {
+          const ActionIcon = Icon(action.id);
+          return (
+            <button
+              key={action.id}
+              type="button"
+              onClick={() => press(action)}
+              disabled={disabled}
+              aria-expanded={action.id === openId}
+              className={`${btn(action.id === openId ? "secondary" : "ghost", "xs")} border border-line`}
+            >
+              <ActionIcon size={14} strokeWidth={1.5} />
+              {action.label}
+            </button>
+          );
+        })}
+      </div>
+      {open && preset && (
+        <div className="mt-2 rounded-[10px] border border-line p-2.5">
+          {promptInput && (
+            <textarea
+              aria-label={open.promptLabel ?? "Prompt"}
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder={open.promptLabel ?? ""}
+              rows={2}
+              autoFocus
+              data-scroll=""
+              className={`${FIELD} mb-2 resize-y py-1.5 text-[13px]`}
+            />
+          )}
+          <div className="flex items-center gap-2">
+            {open.presets.length > 1 ? (
+              <div className="relative min-w-0 flex-1">
+                <select
+                  aria-label="Preset"
+                  value={preset.id}
+                  onChange={(event) => setChosen(event.target.value)}
+                  className="h-8 w-full cursor-pointer appearance-none truncate rounded-[10px] border border-line bg-card pr-7 pl-2.5 text-xs text-ink-2 outline-none hover:border-line-strong focus:border-accent focus:ring-3 focus:ring-focus-ring"
+                >
+                  {open.presets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />
+              </div>
+            ) : (
+              <span className="min-w-0 flex-1 truncate text-xs text-ink-3">{preset.name}</span>
+            )}
+            <button type="button" onClick={create} disabled={disabled || (promptInput !== undefined && prompt.trim() === "")} className={btn("primary", "xs")}>
+              Create
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const JOB_STATUS_TEXT: Record<JobStatus, string> = { queued: "Waiting", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled" };
 
 // The status of a media node's job, next to the preset name.
@@ -952,7 +1074,16 @@ function JobBadge({ job }: { job: NodeJob | null | undefined }) {
 }
 
 // The body of a media node: its prompt, then the progress, the result, or what went wrong.
-function MediaBody({ node, onCancel, onRetry, canRetry }: { node: BranchNode; onCancel: () => void; onRetry: () => void; canRetry: boolean }) {
+type MediaBodyProps = {
+  node: BranchNode;
+  onCancel: () => void;
+  onRetry: () => void; // Try again, and Make another (FRG-126): the same preset and values, a new seed.
+  canRetry: boolean;
+  presets: Preset[];
+  onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // A child made from this node's picture (FRG-126).
+};
+
+function MediaBody({ node, onCancel, onRetry, canRetry, presets, onCreate }: MediaBodyProps) {
   const [showAll, setShowAll] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [open3d, setOpen3d] = useState(false);
@@ -996,12 +1127,19 @@ function MediaBody({ node, onCancel, onRetry, canRetry }: { node: BranchNode; on
               <Media url={job.outputUrl} kind={job.outputKind ?? "image"} mode="full" alt={node.prompt} style={{ display: "block", width: "100%", height: "auto" }} />
             )}
           </div>
-          <div className="mt-2 flex justify-end">
+          <div className="mt-2 flex justify-end gap-2">
+            {node.presetId && (
+              <button type="button" onClick={onRetry} disabled={!canRetry} title="The same preset and values, with a new seed" className={btn("ghost", "xs")}>
+                <RotateCcw size={14} strokeWidth={1.5} />
+                Make another
+              </button>
+            )}
             <a href={job.outputUrl} download className={`${btn("secondary", "xs")} no-underline`}>
               <Download size={14} strokeWidth={1.5} />
               Download
             </a>
           </div>
+          {job.outputKind === "image" && <PictureActions presets={presets} disabled={!canRetry} onCreate={onCreate} />}
         </div>
       )}
 
