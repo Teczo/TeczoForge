@@ -45,6 +45,8 @@ export type Job = {
   conversationId?: string; // Only on cards Claude made in a chat (FRG-24).
   inputFiles?: string[]; // Kept start images, for example "data/inputs/teczoforge-1-a1b2c3.png" (FRG-25).
   sourceJobId?: string; // "Send to": the job whose result is this job's start image (FRG-26).
+  // A rigged 3D model (FRG-131): how many bones, and whether the finger names were put right.
+  rig?: { bones: number; fingersRenamed: boolean };
   // Make the voice fit the video (FRG-85): only on jobs of a preset with "audioFit".
   audioOriginal?: string; // The voice the user picked, in data/inputs. job.inputs has this name too.
   audioUsed?: string; // The fitted WAV in data/inputs that ComfyUI got.
