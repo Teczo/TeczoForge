@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import Media, { outputKind, useAvatarCheck } from "./Media";
 import SendToMenu from "./SendToMenu";
+import OutputPicker from "./OutputPicker";
 import { defaultValues, Field, ImageBox, ProgressView, startFormValues, toInputs } from "./Generate";
 import PresetBadges, { confirmResearchOnly } from "./PresetBadges";
 import type { FormValues, Preset, Progress, StartValues } from "./Generate";
@@ -402,11 +403,11 @@ function CardView(props: CardViewProps) {
           <button className="button" onClick={props.onCopy}>
             Copy as new card
           </button>
-          {card.imageUrl && (outputKind(card) === "image" || outputKind(card) === "video") && (
+          {card.imageUrl && outputKind(card) !== "audio" && (
             <SendToMenu
               jobId={card.id}
               onOpenInGenerate={props.onOpenInGenerate}
-              kind={outputKind(card) === "video" ? "video" : "image"}
+              kind={outputKind(card) as "image" | "video" | "3d"}
               presetId={card.presetId}
             />
           )}
@@ -508,6 +509,10 @@ export function CardForm({ presets, state, projectId, onClose, onSaved }: CardFo
           }
           if (input.kind === "image") {
             return <ImageBox key={`${presetId}/${input.key}`} input={input} value={value} disabled={saving} onChange={onChange} />;
+          }
+          if (input.kind === "model" || input.kind === "video") {
+            // A finished 3D model or video (FRG-130).
+            return <OutputPicker key={`${presetId}/${input.key}`} input={input} value={value} disabled={saving} onChange={(name) => onChange(name)} />;
           }
           return <Field key={input.key} input={input} value={value} disabled={saving} onChange={onChange} />;
         })}

@@ -9,6 +9,7 @@ import type { Project } from "./App";
 import { Box, ChevronDown, ChevronUp, Download, Film, Folder, Image, Layers, Maximize, Monitor, Music, Paperclip, Pencil, Scaling, Settings, Shuffle, Sparkles, Tag, Upload, UserRound, Video } from "lucide-react";
 import TimeTest from "./TimeTest";
 import VoicePicker from "./VoicePicker";
+import OutputPicker from "./OutputPicker";
 
 // How often to ask the backend where the job is.
 const PROGRESS_INTERVAL_MS = 1500;
@@ -93,6 +94,7 @@ export function toInputs(preset: Preset, values: FormValues): Record<string, str
     const value = values[input.key] ?? "";
     if (input.kind === "text") inputs[input.key] = value;
     else if ((input.kind === "image" || input.kind === "audio") && value !== "") inputs[input.key] = value; // The uploaded file name.
+    else if ((input.kind === "model" || input.kind === "video") && value !== "") inputs[input.key] = value; // A finished file (FRG-130).
     else if ((input.kind === "number" || input.kind === "seed") && value.trim() !== "") inputs[input.key] = Number(value);
   }
   return inputs;
@@ -105,6 +107,8 @@ export type StartValues = { presetId: string | null; inputs: Record<string, unkn
 
 // The note shown when the form was filled in by "Send to".
 const SEND_TO_NOTICE = "Filled in from Send to, with the picture as the start image. Write the prompt, then press Generate.";
+// The same for a finished 3D model or video (FRG-130).
+const SEND_TO_FILE_NOTICE = "Filled in from Send to. Check the settings, then press Generate.";
 // The note shown when the form was filled in by "Extend" (FRG-54).
 const EXTEND_NOTICE =
   "Filled in from Extend: the last frame of the clip is the start image, with the same prompt and a new seed. Change the prompt if you like, then press Generate.";
@@ -389,7 +393,8 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
     setValues(startFormValues(target, start));
     if (start.sourceJobId) setSource({ jobId: start.sourceJobId, presetId: target.id, inputs: start.inputs });
     setParent(parentOf(target, start));
-    setNotice(start.parentJobId ? EXTEND_NOTICE : SEND_TO_NOTICE);
+    const sentFile = target.inputs.some((input) => (input.kind === "model" || input.kind === "video") && start.inputs[input.key]);
+    setNotice(start.parentJobId ? EXTEND_NOTICE : sentFile ? SEND_TO_FILE_NOTICE : SEND_TO_NOTICE);
     setError(null);
     window.scrollTo({ top: 0 });
   }
@@ -489,9 +494,11 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
   const choiceInputs = preset.inputs.filter((input) => (input.kind === "text" && input.options) || input.unit === "seconds");
   const imageInputs = preset.inputs.filter((input) => input.kind === "image");
   const audioInputs = preset.inputs.filter((input) => input.kind === "audio");
+  // A finished 3D model or video (FRG-130).
+  const fileInputs = preset.inputs.filter((input) => input.kind === "model" || input.kind === "video");
   // Advanced Settings, in the mockup's order: size (and other numbers), then Steps, then the seed.
   const seedInputs = preset.inputs.filter((input) => input.kind === "seed");
-  const numberInputs = preset.inputs.filter((input) => !["text", "image", "audio", "seed"].includes(input.kind) && input.unit !== "seconds");
+  const numberInputs = preset.inputs.filter((input) => !["text", "image", "audio", "model", "video", "seed"].includes(input.kind) && input.unit !== "seconds");
   const estimate = estimatedTime(preset, values);
   // "Make a longer video" (FRG-56): the clips it makes, and the time for all of them.
   const longer = totalLength > 0 && preset.totalLengths.includes(totalLength);
@@ -503,7 +510,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
 
   // Every text input (like the prompt), every image and every voice must be filled in.
   const missingRequired = preset.inputs.some(
-    (input) => (input.kind === "text" || input.kind === "image" || input.kind === "audio") && (values[input.key] ?? "").trim() === "",
+    (input) => ["text", "image", "audio", "model", "video"].includes(input.kind) && (values[input.key] ?? "").trim() === "",
   );
   const tooLong = textInputs.some((input) => (values[input.key] ?? "").length > MAX_TEXT_LENGTH);
 
@@ -560,6 +567,20 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
               value={values[input.key] ?? ""}
               disabled={running}
               onChange={setValue(input.key)}
+            />
+          ))}
+
+          {fileInputs.map((input) => (
+            <OutputPicker
+              key={`${preset.id}/${input.key}`}
+              input={input}
+              value={values[input.key] ?? ""}
+              disabled={running}
+              onChange={(name, jobId) => {
+                setValue(input.key)(name);
+                // The new job remembers where the file came from, like "Send to" (sourceJobId).
+                setSource(jobId ? { jobId, presetId: preset.id, inputs: { [input.key]: name } } : null);
+              }}
             />
           ))}
 
@@ -776,11 +797,15 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
           )}
           <h2>{RESULT_TITLES[shownKind]}</h2>
           <div className="right">
-            {shown?.jobId && shown.kind === "image" && (
-              <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" />
+            {shown?.jobId && (shown.kind === "image" || shown.kind === "3d") && (
+              <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind={shown.kind} />
             )}
             {shown?.jobId && shown.kind === "video" && (
-              <ExtendButton jobId={shown.jobId} presetId={shown.presetId} onOpenInGenerate={openFromSendTo} />
+              <>
+                <ExtendButton jobId={shown.jobId} presetId={shown.presetId} onOpenInGenerate={openFromSendTo} />
+                {/* Presets that take a video (FRG-130). Extend has its own button here. */}
+                <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind="video" showExtend={false} />
+              </>
             )}
             {shown && (
               <a className="icon-button" href={shown.url} download title="Download">
