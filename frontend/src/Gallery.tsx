@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Preset, StartValues } from "./Generate";
 import PresetBadges from "./PresetBadges";
+import { Badge } from "./ui";
 import type { Attachment } from "./Chat";
 import type { Project } from "./App";
 import { MoveToProject } from "./ProjectDialogs";
@@ -35,6 +36,7 @@ type Job = {
   chainRootId?: string; // The first clip of its chain (FRG-54). Set on a first clip once it is extended.
   sourceJobIds?: string[]; // "Join all": the clips joined into this video, in order (FRG-55).
   projectId?: string; // The project of the job (FRG-40).
+  rig?: { bones: number; fingersRenamed: boolean }; // A rigged 3D model (FRG-131).
 };
 
 // A job made from this one with "Send to" (GET /api/jobs/<id>/used-in).
@@ -186,6 +188,11 @@ export default function Gallery({ onUseAgain, onUseInChat, openJobId = null, pro
                 <span className="video-tag">
                   {isAvatar(job) ? <Volume2 size={10} aria-label="With sound" /> : <Play size={10} className="fill-current" />} {job.sourceJobIds ? `Joined (${job.sourceJobIds.length} clips)` : "Video"}
                 </span>
+              )}
+              {job.rig && (
+                <Badge tone="special" className="absolute left-2.5 top-2.5">
+                  Rigged
+                </Badge>
               )}
               <span className="tile-info">
                 <span className="tile-prompt">{String(job.inputs.prompt ?? "")}</span>
@@ -343,6 +350,12 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
                 <>
                   {" "}
                   <PresetBadges preset={preset} />
+                </>
+              )}
+              {job.rig && (
+                <>
+                  {" "}
+                  <Badge tone="special">Rigged</Badge> <span className="text-ink-3">{job.rig.bones} bones</span>
                 </>
               )}
             </dd>
