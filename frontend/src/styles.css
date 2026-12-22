@@ -958,6 +958,49 @@ svg.lucide {
   color: var(--ink-3);
 }
 
+/* The animation player (FRG-132): Play / Pause, time slider, speed and clip. */
+.model-viewer-player {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.model-viewer-player .icon-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.model-viewer-player input[type="range"] {
+  flex: 1;
+  min-width: 80px;
+  accent-color: var(--ink);
+}
+
+.model-viewer-time {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-viewer-select {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
 /* ---------- Gallery ---------- */
 
 .gallery-head {
