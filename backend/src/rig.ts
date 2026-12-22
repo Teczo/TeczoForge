@@ -1,6 +1,6 @@
 import { HttpError } from "./httpError.js";
 import { positionOf, readGlb, worldMatrices, writeGlb } from "./glb.js";
-import type { GltfJson } from "./glb.js";
+import type { Glb, GltfJson } from "./glb.js";
 
 // After a "rig" job (FRG-131): check the skeleton, and put the finger names right.
 // The add-on ComfyUI-SkinTokens-NoBlender gives bones Mixamo names ("mixamorig:LeftHand", ...).
@@ -28,6 +28,13 @@ export type RigInfo = { bones: number; fingersRenamed: boolean };
 // bytes if nothing changed) and what to save on the job. Throws NOT_A_PERSON if a bone is missing.
 export function checkRig(data: Buffer): { data: Buffer; rig: RigInfo } {
   const glb = readGlb(data);
+  const rig = prepareRig(glb);
+  return { data: rig.fingersRenamed ? writeGlb(glb) : data, rig };
+}
+
+// The same check and finger fix on a .glb that is already read; the names change in glb.json.
+// Also used when a motion is put on a rig (FRG-134), so a rig made before FRG-131 gets the fix too.
+export function prepareRig(glb: Glb): RigInfo {
   const json = glb.json;
   const skin = json.skins?.[0];
   const names = new Set((json.nodes ?? []).map((node) => node.name));
@@ -37,7 +44,7 @@ export function checkRig(data: Buffer): { data: Buffer; rig: RigInfo } {
   for (const side of ["Left", "Right"] as const) {
     if (fixFingerNames(json, side)) fingersRenamed = true;
   }
-  return { data: fingersRenamed ? writeGlb(glb) : data, rig: { bones: skin.joints.length, fingersRenamed } };
+  return { bones: skin.joints.length, fingersRenamed };
 }
 
 // The add-on often mixes up Index, Middle, Ring and Pinky. The method is the one in

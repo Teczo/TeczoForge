@@ -533,6 +533,7 @@ async function cancelJob(live: LiveJob, username: string | null): Promise<string
   const { job } = live;
   if (!isActive(job.status)) return finishedMessage(job.status);
   if (live.joinProgress || job.sourceJobIds) return "Joining clips cannot be cancelled. It only takes a short time."; // FRG-55
+  if (job.animation) return "This only takes a short time."; // Animate (FRG-134)
   if (job.chain) {
     // "Make a longer video" (FRG-56): stop the chain first, so it does not see the clip stop and
     // call that a failure, then stop the clip being made. Clips already made stay in the gallery.
