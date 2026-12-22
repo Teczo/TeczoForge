@@ -1,0 +1,26 @@
+{
+  "id": "video-to-motion",
+  "name": "Video to Motion",
+  "description": "SAM 3D Body. Pick a video of one person. Makes a 3D motion that you can put on a rigged character.",
+  "promptGuide": "This preset has no prompt. Use a video of one person, whole body in view, camera not moving. The video should start with the person standing straight.",
+  "sendToLabel": "Get motion",
+  "model": "SAM 3D Body",
+  "licence": "SAM License",
+  "clientWork": "conditions",
+  "licenceNote": "Commercial use is allowed. Military and weapons use is not. Read Meta's SAM License before client work.",
+  "stages": 1,
+  "estimatedSeconds": 30,
+  "type": "motion",
+  "inputs": [
+    {
+      "key": "video",
+      "label": "Video",
+      "kind": "video",
+      "node": "1",
+      "field": "file"
+    }
+  ],
+  "output": {
+    "node": "12"
+  }
+}

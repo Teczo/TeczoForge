@@ -1,0 +1,26 @@
+{
+  "id": "rig-skintokens",
+  "name": "Rig a Character",
+  "description": "SkinTokens. Pick a 3D character standing in a T-pose or A-pose. Adds a skeleton with Mixamo bone names, so the character can move.",
+  "promptGuide": "This preset has no prompt. It needs a 3D model of one character with two arms and two legs, arms away from the body, nothing in the hands.",
+  "sendToLabel": "Rig this model",
+  "model": "SkinTokens",
+  "licence": "MIT",
+  "clientWork": "conditions",
+  "licenceNote": "Code and model are MIT. Some training models came from VRoid Hub and ModelsResource. Check this before client work.",
+  "stages": 1,
+  "estimatedSeconds": 30,
+  "type": "rig",
+  "inputs": [
+    {
+      "key": "model",
+      "label": "3D character",
+      "kind": "model",
+      "node": "2",
+      "field": "model_file"
+    }
+  ],
+  "output": {
+    "node": "4"
+  }
+}

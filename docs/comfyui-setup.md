@@ -13,7 +13,7 @@ Last checked: 2026-11-04
 - PyTorch: 2.14.0 with CUDA 13.0
 - Python: 3.13.14 (bundled inside the portable folder)
 - Unpacked with Windows built-in `tar.exe`. 7-Zip is not installed.
-- No custom nodes were added. No ComfyUI-Manager.
+- One custom node: ComfyUI-SkinTokens-NoBlender (added 2026-12-22, see "Rigging and motion" below). No ComfyUI-Manager.
 
 ## Hardware seen by ComfyUI
 
@@ -224,6 +224,23 @@ Frames and lengths were read from each output file with ffmpeg tools. Tamil and 
   5.0 s voice. The whole head and face stay in the frame (checked on one frame at 2 s). 32.1 s, 22.3 GB before, 26.5 GB peak,
   78 frames, 4.875 s video, 4.875 s audio. So square photos are not cut. Tall photos need cropping first.
 
+
+## Rigging and motion (SkinTokens and SAM 3D Body)
+
+Date added: 2026-12-22. For the rig and animate feature (FRG-129 to FRG-137).
+
+- Add-on: `ComfyUI\custom_nodes\ComfyUI-SkinTokens-NoBlender` (commit `0f7cb09`, MIT licence). It needs extra Python packages.
+  `packages-before.txt` in the portable folder lists the packages from before the install.
+- Local fix in the add-on, because it does not work with diffusers 0.43.0: `LayerNorm` is imported from `torch.nn` in
+  `skintokens\vendor\model\skin_vae\autoencoders\autoencoder_kl_tripo2.py` and
+  `skintokens\vendor\model\skin_vae\transformers\tripo2_transformer.py`. An update of the add-on can remove this fix.
+- The SkinTokens model (about 1.6 GB) is not in the models folder. The add-on keeps it in
+  `C:\Users\Teczo Jaya\.cache\huggingface\`. It downloads again if that folder is deleted.
+- Motion uses nodes that are built into ComfyUI. New files in the models folder:
+  `sam_3d_body_dinov3_bf16.safetensors` (`detection\`, 2.64 GB), `rt_detr_v4-x-hgnet_fp32.safetensors`
+  (`diffusion_models\`, 236 MB) and `sam3.1_multiplex_fp16.safetensors` (`checkpoints\`, 1.63 GB).
+  The last one is only needed for videos with more than one person. The app does not use it now.
+- Test results: `docs/pending-presets/video-to-motion/README.md`.
 
 ## Problems found during setup
 

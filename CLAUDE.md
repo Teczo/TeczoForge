@@ -38,6 +38,7 @@ ComfyUI does the real generation work. This app is a simple, friendly layer on t
 | Generation engine | ComfyUI | Portable build in `comfyui/` inside the repo folder, NOT in git. Models in `models/` (or `MODELS_DIR`). See `docs/comfyui-setup.md`. |
 | File storage | Local disk | Outputs in `data/outputs/`. |
 | Local model engine | llama.cpp llama-server | Used by Translate and Chat. Installed separately on System 1. Not part of this repo. Feature plans: `docs/japanese-translate.md`, `docs/tickets/FRG-114-118_Chat_local_model_tickets.md`. |
+| 3D file converter | Blender, with no window | Only makes .fbx from .glb (FRG-136). Installed separately on System 1. Path from `BLENDER_PATH`. |
 
 Rules:
 - Frontend and backend stay in separate folders with separate `package.json` files.
@@ -125,7 +126,7 @@ presets/text-to-image-basic/
 
 Rules:
 - In `preset.json`, `node` and `field` say where a value goes inside `workflow.json`.
-- Input kinds: `text`, `seed`, `number`, `image`, `audio` (FRG-84).
+- Input kinds: `text`, `seed`, `number`, `image`, `audio` (FRG-84), `model` and `video` (FRG-130).
 - Node IDs can contain a colon, for example `57:27`. Treat them as plain text keys.
 - Adding a new preset must NOT need code changes. Only a new folder.
 - Jaya creates and tests workflows in ComfyUI. Do not invent workflow files or node IDs.
@@ -151,6 +152,10 @@ Rules:
     This is the only way the app may change ComfyUI's state. (This is an exception to rule 6.)
 11. Translation documents are private client data. They never go to the Claude API or any
     internet service. Do not write document text into logs.
+12. The backend may run `blender.exe` (path from `BLENDER_PATH`) with no window, only with the script in
+    `backend/blender/`, no shell and a time limit (FRG-136). Do not install or update Blender.
+13. ComfyUI has one add-on: ComfyUI-SkinTokens-NoBlender (rigging, FRG-131). Jaya chose it and installed it.
+    Do not add, update or change add-ons. See `docs/comfyui-setup.md`.
 
 ## 8. Git rules
 
