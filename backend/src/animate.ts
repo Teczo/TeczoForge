@@ -71,7 +71,11 @@ export async function animateHandler(req: Request, res: Response) {
     const { rigJobId, clips, standStraight } = checkBody(req.body);
     // Check the files before the job is made, so a wrong choice gives a message at once.
     const rig = await finishedModel(rigJobId, "The character");
-    prepareRig(rig.glb); // A model that is not rigged as a person is refused here.
+    try {
+      prepareRig(rig.glb); // A model that is not rigged as a person is refused here.
+    } catch {
+      throw new HttpError(400, 'This 3D model has no skeleton of a person. Rig it first with "Rig this model".');
+    }
     const motions = [];
     for (const clip of clips) {
       const motion = await finishedModel(clip.motionJobId, `The motion "${clip.name}"`);
