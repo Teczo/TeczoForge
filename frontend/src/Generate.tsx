@@ -109,6 +109,10 @@ export type StartValues = { presetId: string | null; inputs: Record<string, unkn
 const SEND_TO_NOTICE = "Filled in from Send to, with the picture as the start image. Write the prompt, then press Generate.";
 // The same for a finished 3D model or video (FRG-130).
 const SEND_TO_FILE_NOTICE = "Filled in from Send to. Check the settings, then press Generate.";
+function sendToNotice(preset: Preset, start: StartValues): string {
+  const sentFile = preset.inputs.some((input) => (input.kind === "model" || input.kind === "video") && start.inputs[input.key]);
+  return sentFile ? SEND_TO_FILE_NOTICE : SEND_TO_NOTICE;
+}
 // The note shown when the form was filled in by "Extend" (FRG-54).
 const EXTEND_NOTICE =
   "Filled in from Extend: the last frame of the clip is the start image, with the same prompt and a new seed. Change the prompt if you like, then press Generate.";
@@ -262,7 +266,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
               setNotice(EXTEND_NOTICE);
             } else if (startValues.sourceJobId) {
               setSource({ jobId: startValues.sourceJobId, presetId: startPreset.id, inputs: startValues.inputs });
-              setNotice(SEND_TO_NOTICE);
+              setNotice(sendToNotice(startPreset, startValues));
             } else {
               setNotice(`Filled in from the gallery. Press Generate to make it again.`);
             }
@@ -393,8 +397,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
     setValues(startFormValues(target, start));
     if (start.sourceJobId) setSource({ jobId: start.sourceJobId, presetId: target.id, inputs: start.inputs });
     setParent(parentOf(target, start));
-    const sentFile = target.inputs.some((input) => (input.kind === "model" || input.kind === "video") && start.inputs[input.key]);
-    setNotice(start.parentJobId ? EXTEND_NOTICE : sentFile ? SEND_TO_FILE_NOTICE : SEND_TO_NOTICE);
+    setNotice(start.parentJobId ? EXTEND_NOTICE : sendToNotice(target, start));
     setError(null);
     window.scrollTo({ top: 0 });
   }
@@ -518,7 +521,9 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
   const setValue = (key: string) => (value: string) => setValues((current) => ({ ...current, [key]: value }));
 
   // What the result panel shows: the shown result's kind, or what this preset makes.
-  const shownKind: OutputKind = shown ? shown.kind : outputKind({ outputKind: preset.type === "avatar" ? "video" : preset.type, imageUrl: null });
+  // A rig or motion preset makes a 3D model (FRG-130).
+  const presetMakes = preset.type === "avatar" ? "video" : preset.type === "rig" || preset.type === "motion" ? "3d" : preset.type;
+  const shownKind: OutputKind = shown ? shown.kind : outputKind({ outputKind: presetMakes, imageUrl: null });
 
   return (
     <div className="studio">
