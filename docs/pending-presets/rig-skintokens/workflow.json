@@ -1,0 +1,82 @@
+{
+  "1": {
+    "class_type": "SkinTokensLoader",
+    "inputs": {
+      "model": "articulation (GRPO)"
+    },
+    "_meta": {
+      "title": "SkinTokens Loader"
+    }
+  },
+  "2": {
+    "class_type": "Load3DAdvanced",
+    "inputs": {
+      "model_file": "3d/soldier-test.glb",
+      "viewport_state": {
+        "image": "",
+        "mask": "",
+        "normal": "",
+        "camera_info": null,
+        "recording": "",
+        "model_3d_info": []
+      },
+      "width": 1024,
+      "height": 1024
+    },
+    "_meta": {
+      "title": "Load 3D (Advanced)"
+    }
+  },
+  "3": {
+    "class_type": "SkinTokensRig",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "mesh": [
+        "2",
+        0
+      ],
+      "filename_prefix": "skintokens_rigged",
+      "relabel": true,
+      "convention": "Mixamo",
+      "relabel_fingers": true,
+      "clean_weights": true,
+      "use_transfer": true,
+      "use_postprocess": true,
+      "use_skeleton": false,
+      "top_k": 5,
+      "top_p": 0.95,
+      "temperature": 1,
+      "repetition_penalty": 2,
+      "num_beams": 10
+    },
+    "_meta": {
+      "title": "SkinTokens Rig"
+    }
+  },
+  "4": {
+    "class_type": "Save3DAdvanced",
+    "inputs": {
+      "model_3d": [
+        "3",
+        0
+      ],
+      "filename_prefix": "3d/rigged",
+      "viewport_state": {
+        "image": "",
+        "mask": "",
+        "normal": "",
+        "camera_info": null,
+        "recording": "",
+        "model_3d_info": []
+      },
+      "width": 1024,
+      "height": 1024
+    },
+    "_meta": {
+      "title": "Save 3D (Advanced)"
+    }
+  }
+}
