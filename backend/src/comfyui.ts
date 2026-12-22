@@ -175,6 +175,18 @@ export async function getInputImage(name: string): Promise<Buffer | null> {
   return Buffer.from(await response.arrayBuffer());
 }
 
+// Is this file in ComfyUI's input folder? Asks with a HEAD request, so a large 3D model or video
+// is not downloaded just to check it (FRG-130). ComfyUI 0.39.0 answers HEAD on /view.
+export async function inputFileExists(name: string): Promise<boolean> {
+  const query = new URLSearchParams({ filename: name, subfolder: "", type: "input" });
+  const response = await callComfyUI(`/view?${query}`, { method: "HEAD" });
+  if (response.status === 404) return false;
+  if (!response.ok) {
+    throw new HttpError(502, `Could not check the file "${name}" in ComfyUI (HTTP ${response.status}).`);
+  }
+  return true;
+}
+
 // Download one output file from ComfyUI.
 export async function downloadOutput(file: OutputFile): Promise<Buffer> {
   const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type });

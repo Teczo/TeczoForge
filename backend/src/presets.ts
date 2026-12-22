@@ -20,8 +20,9 @@ const MIN_NUMBER = 1;
 const MAX_NUMBER = 4096;
 // The preset types the app knows (the sidebar groups on the Generate page). "audio" is the
 // Music group (FRG-30). "avatar" makes a talking video (FRG-84). Another type still loads, with a
-// warning, and shows under "Other".
-export const PRESET_TYPES = ["image", "video", "audio", "3d", "edit", "upscale", "avatar"];
+// warning, and shows under "Other". "rig" adds a skeleton to a 3D model and "motion" makes a 3D
+// motion from a video (FRG-130).
+export const PRESET_TYPES = ["image", "video", "audio", "3d", "edit", "upscale", "avatar", "rig", "motion"];
 // "stages" in preset.json can be at most this.
 const MAX_STAGES = 10;
 // "fps" in preset.json can be at most this (FRG-52).
@@ -35,6 +36,10 @@ const MAX_ESTIMATED_SECONDS = 7200;
 export const IMAGE_NAME_PATTERN = /^[A-Za-z0-9_-]+( \(\d+\))?\.(png|jpe?g|webp)$/i;
 // An audio input is the file name from POST /api/upload-audio. The same rules as an image name (FRG-84).
 export const AUDIO_NAME_PATTERN = /^[A-Za-z0-9_-]+( \(\d+\))?\.(wav|mp3|flac)$/i;
+// A "model" input is the file name of a finished 3D model in data/outputs, and a "video" input the
+// file name of a finished video there (FRG-130). Only letters, digits, "_" and "-", then the ending.
+export const MODEL_NAME_PATTERN = /^[A-Za-z0-9_-]+\.glb$/i;
+export const VIDEO_NAME_PATTERN = /^[A-Za-z0-9_-]+\.(mp4|webm|mov)$/i;
 
 // One allowed value of an input, with the text the page shows for it (FRG-32).
 export type InputOption = { value: string | number; label: string };
@@ -43,7 +48,7 @@ export type InputOption = { value: string | number; label: string };
 type PresetInput = {
   key: string;
   label: string;
-  kind: "text" | "seed" | "number" | "image" | "audio";
+  kind: "text" | "seed" | "number" | "image" | "audio" | "model" | "video";
   node: string;
   field: string;
   default?: number | string;
@@ -481,6 +486,19 @@ function checkValue(input: PresetInput, value: unknown): string | number {
     }
     if (!AUDIO_NAME_PATTERN.test(value)) {
       throw new HttpError(400, `${input.label} is not a valid uploaded voice file. Pick the file again.`);
+    }
+    return value;
+  }
+
+  // A finished 3D model or video from data/outputs (FRG-130). inputs.ts checks that the file is there.
+  if (input.kind === "model" || input.kind === "video") {
+    const what = input.kind === "model" ? "a finished 3D model (.glb)" : "a finished video (.mp4, .webm or .mov)";
+    if (typeof value !== "string" || value === "") {
+      throw new HttpError(400, `${input.label} is required. Choose ${what}.`);
+    }
+    const pattern = input.kind === "model" ? MODEL_NAME_PATTERN : VIDEO_NAME_PATTERN;
+    if (!pattern.test(value)) {
+      throw new HttpError(400, `${input.label} must be ${what} from the gallery. "${value.slice(0, 80)}" is not one.`);
     }
     return value;
   }

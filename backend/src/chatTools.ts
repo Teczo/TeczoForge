@@ -58,6 +58,8 @@ function modelNote(preset: PresetSummary): string {
 function toolFor(preset: PresetSummary): Anthropic.Beta.BetaTool | null {
   // Chat cannot get a voice file, so a preset that needs one has no tool (FRG-84).
   if (preset.inputs.some((input) => input.kind === "audio")) return null;
+  // Chat cannot pick a finished 3D model or video either (FRG-130).
+  if (preset.inputs.some((input) => input.kind === "model" || input.kind === "video")) return null;
 
   const name = TOOL_PREFIX + preset.id;
   if (name.length > MAX_TOOL_NAME_LENGTH) {

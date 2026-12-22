@@ -1,7 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { HttpError } from "./httpError.js";
-import { getInputImage, uploadImage } from "./comfyui.js";
+import { getInputImage, inputFileExists, uploadImage } from "./comfyui.js";
+import { OUTPUTS_DIR } from "./jobs.js";
+import { contentTypeOf } from "./outputKinds.js";
 import { AUDIO_NAME_PATTERN, buildWorkflow, IMAGE_NAME_PATTERN } from "./presets.js";
 import type { Preset, Workflow } from "./presets.js";
 
@@ -131,8 +133,40 @@ async function ensureInComfyUI(name: string, label: string): Promise<string> {
   return uploadImage(kept, name, mediaType);
 }
 
-// Before a job is queued: make sure every start image and voice file is in ComfyUI. If ComfyUI gave
-// a file a new name, build the workflow again with that name.
+// ComfyUI refuses uploads above 100 MB, so a larger file is refused here first, with a clear message.
+const MAX_OUTPUT_UPLOAD_BYTES = 95 * 1024 * 1024;
+
+// A finished 3D model or video used as an input (FRG-130): make sure ComfyUI has it in its input
+// folder, with the same name as in data/outputs. If it is missing, upload it from data/outputs.
+// No copy is kept in data/inputs: these files are large, and data/outputs already has them.
+async function ensureOutputInComfyUI(name: string, kind: "model" | "video"): Promise<void> {
+  // Only a finished result can be used, so the file must be in data/outputs.
+  const file = path.join(OUTPUTS_DIR, path.basename(name)); // The name was checked by buildWorkflow.
+  let size: number;
+  try {
+    size = (await stat(file)).size;
+  } catch {
+    const what = kind === "model" ? "3D model" : "video";
+    throw new HttpError(400, `The ${what} "${name}" is not in data/outputs. Choose a finished one from the gallery.`);
+  }
+  if (await inputFileExists(name)) return;
+
+  if (size > MAX_OUTPUT_UPLOAD_BYTES) {
+    throw new HttpError(
+      400,
+      kind === "model" ? "This 3D model is too large. Make it again with Detail set to Game character." : "This video is too large.",
+    );
+  }
+  console.log(`The file "${name}" is not in ComfyUI's input folder. Uploading it from data/outputs.`);
+  const saved = await uploadImage(await readFile(file), name, contentTypeOf(name) ?? "application/octet-stream");
+  if (saved !== name) {
+    // Only possible if the file was added to ComfyUI at the same moment. The workflow needs the exact name.
+    throw new HttpError(409, `ComfyUI saved the file as "${saved}" instead of "${name}". Please try again.`);
+  }
+}
+
+// Before a job is queued: make sure every start image, voice file, 3D model and video is in ComfyUI.
+// If ComfyUI gave a picture or voice a new name, build the workflow again with that name.
 export async function ensureStartImages(
   preset: Preset,
   workflow: Workflow,
@@ -142,6 +176,10 @@ export async function ensureStartImages(
   let renamed = false;
   for (const input of preset.inputs) {
     const value = values[input.key];
+    if ((input.kind === "model" || input.kind === "video") && typeof value === "string") {
+      await ensureOutputInComfyUI(value, input.kind);
+      continue;
+    }
     if ((input.kind !== "image" && input.kind !== "audio") || typeof value !== "string") continue;
     const name = await ensureInComfyUI(value, input.kind === "audio" ? "voice file" : "start image");
     if (name !== value) {

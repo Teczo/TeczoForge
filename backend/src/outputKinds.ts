@@ -44,15 +44,18 @@ export function contentTypeOf(fileName: string): string | null {
   return FILE_TYPES[endingOf(fileName)]?.contentType ?? null;
 }
 
-// Choose the one file a job keeps: the first with an accepted ending. For an audio or 3D
-// preset, the first non-picture file wins (such a node may also make a preview picture).
+// The preset types whose result is not a picture, even if the output node also makes a preview
+// picture: audio, 3D, and the rig and motion presets (FRG-130).
+const NOT_PICTURE_TYPES = ["audio", "3d", "rig", "motion"];
+
+// Choose the one file a job keeps: the first with an accepted ending. For a preset type in
+// NOT_PICTURE_TYPES, the first non-picture file wins.
 // If no file has an accepted ending, the job fails with a message that names the ending.
 export function pickOutputFile(files: OutputFile[], presetType: string): { file: OutputFile; kind: OutputKind } {
   const accepted = files
     .map((file) => ({ file, kind: kindOfFile(file.filename) }))
     .filter((item): item is { file: OutputFile; kind: OutputKind } => item.kind !== null);
-  const preferred =
-    presetType === "audio" || presetType === "3d" ? accepted.find((item) => item.kind !== "image") : undefined;
+  const preferred = NOT_PICTURE_TYPES.includes(presetType) ? accepted.find((item) => item.kind !== "image") : undefined;
   const chosen = preferred ?? accepted[0];
   if (!chosen) {
     const endings = [...new Set(files.map((file) => (endingOf(file.filename) ? `.${endingOf(file.filename)}` : "(no ending)")))];
