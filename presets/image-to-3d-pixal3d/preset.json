@@ -13,6 +13,15 @@
   "type": "3d",
   "inputs": [
     { "key": "image", "label": "Start image", "kind": "image", "node": "122", "field": "image" },
+    {
+      "key": "detail", "label": "Detail", "kind": "number", "node": "186", "field": "target_face_count", "default": 700000,
+      "options": [
+        { "value": 700000, "label": "High (700,000 triangles)" },
+        { "value": 50000, "label": "Game character (50,000)" },
+        { "value": 30000, "label": "Light (30,000)" }
+      ],
+      "note": "Choose Game character if you want to rig and animate it."
+    },
     { "key": "seed", "label": "Seed", "kind": "seed", "node": "3", "field": "seed" }
   ],
   "output": { "node": "322" }
