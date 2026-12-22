@@ -10,6 +10,7 @@ import { Box, ChevronDown, ChevronUp, Download, Film, Folder, Image, Layers, Max
 import TimeTest from "./TimeTest";
 import VoicePicker from "./VoicePicker";
 import OutputPicker from "./OutputPicker";
+import { Badge } from "./ui";
 
 // How often to ask the backend where the job is.
 const PROGRESS_INTERVAL_MS = 1500;
@@ -38,6 +39,7 @@ type JobAnswer = {
   progress: Progress | null;
   warning?: string;
   audioUsed?: string; // An avatar video has sound (FRG-87).
+  rig?: { bones: number; fingersRenamed: boolean }; // A rigged 3D model (FRG-131).
 };
 
 // One preset from GET /api/presets (see backend/src/presets.ts).
@@ -177,7 +179,8 @@ const CATEGORIES: Category[] = [
   { id: "image-to-video", label: "Image to Video", Icon: Film, matches: (p) => p.type === "video" && hasImageInput(p) },
   AVATAR,
   { id: "music", label: "Music", Icon: Music, matches: (p) => p.type === "audio" }, // FRG-30
-  { id: "3d", label: "3D", Icon: Box, matches: (p) => p.type === "3d" },
+  // "rig": rig a 3D character (FRG-131).
+  { id: "3d", label: "3D", Icon: Box, matches: (p) => p.type === "3d" || p.type === "rig" },
   { id: "edit", label: "Edit / Inpaint", Icon: Pencil, matches: (p) => p.type === "edit" },
   { id: "upscale", label: "Upscale", Icon: Scaling, matches: (p) => p.type === "upscale" },
 ];
@@ -188,16 +191,24 @@ function categoryOf(preset: Preset): Category {
   return CATEGORIES.find((c) => c.matches(preset)) ?? OTHER;
 }
 
-// The preset a group starts with: one that needs no picture if there is one
-// (so Image starts on Text to Image), else the first.
+// The preset a group starts with: one that needs no picture, 3D model or video if there is one
+// (so Image starts on Text to Image, and 3D does not start on Rig), else the first.
 function firstPresetOf(category: Category, presets: Preset[]): Preset | undefined {
   const inGroup = presets.filter((p) => categoryOf(p) === category);
-  return inGroup.find((p) => !hasImageInput(p)) ?? inGroup[0];
+  return inGroup.find((p) => !p.inputs.some((input) => ["image", "model", "video"].includes(input.kind))) ?? inGroup[0];
 }
 
 // A finished result shown on the right. Older results are in the Gallery.
 // jobId: for "Send to" (FRG-26). kind: image, video, audio or 3d (FRG-29).
-type Result = { url: string; kind: OutputKind; alt: string; jobId?: string; presetId?: string | null; audioUsed?: string };
+type Result = {
+  url: string;
+  kind: OutputKind;
+  alt: string;
+  jobId?: string;
+  presetId?: string | null;
+  audioUsed?: string;
+  rigged?: boolean; // A rigged 3D model (FRG-131).
+};
 
 // The result panel's title for each kind of result.
 const RESULT_TITLES: Record<OutputKind, string> = {
@@ -339,6 +350,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
             jobId: currentJobId,
             presetId: body.presetId,
             audioUsed: body.audioUsed,
+            rigged: Boolean(body.rig),
           };
           setShown(result);
           stopFollowing();
@@ -712,6 +724,13 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
             )}
           </div>
           {preset.description && <p className="preset-note">{preset.description}</p>}
+          {PRESET_TIPS[preset.type] && (
+            <ul className="preset-note" style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {PRESET_TIPS[preset.type].map((tip) => (
+                <li key={tip}>{tip}</li>
+              ))}
+            </ul>
+          )}
           {(preset.clientWork || preset.experimental || totalEstimate) && (
             <div className="preset-facts">
               <PresetBadges preset={preset} />
@@ -801,6 +820,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
             <Image size={22} />
           )}
           <h2>{RESULT_TITLES[shownKind]}</h2>
+          {shown?.rigged && <Badge tone="special">Rigged</Badge>}
           <div className="right">
             {shown?.jobId && (shown.kind === "image" || shown.kind === "3d") && (
               <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind={shown.kind} />
@@ -853,6 +873,16 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
     </div>
   );
 }
+
+// Tips shown under a preset, by preset type (FRG-131).
+const PRESET_TIPS: Record<string, string[]> = {
+  rig: [
+    "The character stands in a T-pose or A-pose.",
+    "The arms are away from the body.",
+    "The hands are empty.",
+    "Make the 3D model with Detail set to Game character.",
+  ],
+};
 
 // Up to this many choices show as buttons. More show as a dropdown (FRG-32).
 const MAX_CHOICE_BUTTONS = 4;

@@ -12,6 +12,8 @@ import { findActiveJobs, findJob, knownUnsortedProjectId, listJobs, markChainRoo
 import type { Job, JobStatus } from "./db.js";
 import { forgetSteps, getSteps } from "./progress.js";
 import { pickOutputFile } from "./outputKinds.js";
+import { checkRig } from "./rig.js";
+import type { RigInfo } from "./rig.js";
 import { gpuTemperature, onGpuTemperature } from "./gpuTemp.js";
 import { checkTargetProjectId, projectForNewItem } from "./projects.js";
 
@@ -235,7 +237,11 @@ async function collectResult(live: LiveJob) {
     // Copy it into data/outputs (it keeps ComfyUI's extension, for example .png, .mp4 or .glb).
     // A short random part, like uploads have, so two jobs that finish in the same millisecond
     // never get the same name (FRG-28).
-    const data = await downloadOutput(file);
+    let data = await downloadOutput(file);
+    // A rigged model (FRG-131): check the skeleton and put the finger names right before it is
+    // saved. A model that is not a person fails here, with a message that says what to change.
+    let rig: RigInfo | undefined;
+    if (preset.type === "rig") ({ data, rig } = checkRig(data));
     const fileName = `${job.presetId}-${Date.now()}-${randomBytes(3).toString("hex")}${path.extname(file.filename)}`;
     await mkdir(OUTPUTS_DIR, { recursive: true });
     await writeFile(path.join(OUTPUTS_DIR, fileName), data);
@@ -243,6 +249,7 @@ async function collectResult(live: LiveJob) {
       outputFile: `data/outputs/${fileName}`,
       imageUrl: `/api/outputs/${fileName}`,
       outputKind: kind,
+      ...(rig ? { rig } : {}),
     });
   } catch (error) {
     // 503: ComfyUI did not answer (see callComfyUI). Try again at the next check.
