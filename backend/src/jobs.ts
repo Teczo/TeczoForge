@@ -14,7 +14,7 @@ import { forgetSteps, getSteps } from "./progress.js";
 import { pickOutputFile } from "./outputKinds.js";
 import { checkRig } from "./rig.js";
 import type { RigInfo } from "./rig.js";
-import { checkMotion } from "./motion.js";
+import { checkMotion, NO_PERSON } from "./motion.js";
 import { gpuTemperature, onGpuTemperature } from "./gpuTemp.js";
 import { checkTargetProjectId, projectForNewItem } from "./projects.js";
 
@@ -220,8 +220,10 @@ export function followedJob(id: string): { job: Job; progress: Progress | null }
 async function collectResult(live: LiveJob) {
   const { job } = live;
   live.finishing = true;
+  let presetType: string | undefined;
   try {
     const { preset } = await loadPreset(job.presetId);
+    presetType = preset.type;
     const files = await getFinishedOutput(job.promptId!, preset.output.node);
     if (!files) {
       await finish(live, "failed", {
@@ -261,7 +263,11 @@ async function collectResult(live: LiveJob) {
       live.finishing = false;
       return;
     }
-    await finish(live, "failed", { error: errorMessage(error) });
+    // A motion (FRG-133): when SAM 3D Body finds no person, ComfyUI stops with "no valid tracks".
+    // Say what to change instead.
+    const message = errorMessage(error);
+    const noPerson = presetType === "motion" && /no valid tracks/i.test(message);
+    await finish(live, "failed", { error: noPerson ? NO_PERSON : message });
   }
 }
 
