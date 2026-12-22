@@ -421,9 +421,15 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
                 <Repeat size={18} /> Use again
               </button>
             )}
-            {outputKind(job) === "image" && job.id && <SendToMenu jobId={job.id} onOpenInGenerate={onSendToGenerate} />}
+            {(outputKind(job) === "image" || outputKind(job) === "3d") && job.id && (
+              <SendToMenu jobId={job.id} onOpenInGenerate={onSendToGenerate} kind={outputKind(job) === "3d" ? "3d" : "image"} />
+            )}
             {outputKind(job) === "video" && job.id && (
-              <ExtendButton jobId={job.id} presetId={job.presetId} onOpenInGenerate={onSendToGenerate} />
+              <>
+                <ExtendButton jobId={job.id} presetId={job.presetId} onOpenInGenerate={onSendToGenerate} />
+                {/* Presets that take a video (FRG-130). Extend has its own button here. */}
+                <SendToMenu jobId={job.id} onOpenInGenerate={onSendToGenerate} kind="video" showExtend={false} />
+              </>
             )}
             {outputKind(job) === "image" && (
               <button className="button" onClick={useInChat}>

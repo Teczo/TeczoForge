@@ -160,11 +160,11 @@ export default function ChatCard({ card: ref, presets, onOpenInGenerate }: ChatC
             Open in gallery
           </a>
         )}
-        {card?.status === "done" && card.imageUrl && (outputKind(card) === "image" || outputKind(card) === "video") && (
+        {card?.status === "done" && card.imageUrl && outputKind(card) !== "audio" && (
           <SendToMenu
             jobId={ref.id}
             onOpenInGenerate={onOpenInGenerate}
-            kind={outputKind(card) === "video" ? "video" : "image"}
+            kind={outputKind(card) as "image" | "video" | "3d"}
             presetId={card.presetId}
           />
         )}

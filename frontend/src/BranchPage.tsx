@@ -92,8 +92,11 @@ type PictureAction = { id: string; label: string; presets: Preset[]; promptLabel
 const textInputOf = (preset: Preset) => preset.inputs.find((input) => input.kind === "text");
 
 function pictureActions(presets: Preset[]): PictureAction[] {
-  // Presets that take a start picture and need nothing else from the user that a node cannot give (no sound).
-  const usable = presets.filter((p) => p.inputs.some((i) => i.kind === "image") && !p.inputs.some((i) => i.kind === "audio"));
+  // Presets that take a start picture and need nothing else from the user that a node cannot give
+  // (no sound, no finished 3D model or video, FRG-130).
+  const usable = presets.filter(
+    (p) => p.inputs.some((i) => i.kind === "image") && !p.inputs.some((i) => ["audio", "model", "video"].includes(i.kind)),
+  );
   const actions: PictureAction[] = [];
   const group = (id: string, label: string, promptLabel: string | null, list: Preset[]) => {
     if (list.length > 0) actions.push({ id, label, presets: list, promptLabel });

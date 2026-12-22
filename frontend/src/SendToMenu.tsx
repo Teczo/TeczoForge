@@ -7,8 +7,10 @@ import { ChevronDown, FastForward } from "lucide-react";
 // code change (after a page refresh). Each item has two choices:
 // - Open in Generate: the form opens filled in with the picture. Nothing starts until Generate.
 // - Add to board: a new card in Ready with the picture. Its prompt is written later with Edit.
-// For a video, the menu has one item instead: "Extend" (FRG-54). It continues the clip from its
-// last frame, with the same preset. Only for presets with a start image (image to video).
+// For a video, the menu has "Extend" (FRG-54). It continues the clip from its last frame, with the
+// same preset. Only for presets with a start image (image to video).
+// A finished 3D model lists the presets with a "model" input, and a video also lists the presets
+// with a "video" input (FRG-130). If the menu would be empty, it is not shown.
 
 // The preset list, loaded once per page load and shared by every menu on the page.
 let presetsLoad: Promise<Preset[]> | null = null;
@@ -89,26 +91,29 @@ type SendToMenuProps = {
   jobId: string; // A finished picture or video job.
   onOpenInGenerate: (values: StartValues) => void;
   align?: "left" | "right"; // Which side the menu opens to.
-  // A video only offers "Extend" with its own preset (FRG-54). Default: a picture.
-  kind?: "image" | "video";
+  // What the job made. Default: a picture.
+  kind?: "image" | "video" | "3d";
   presetId?: string | null;
+  // A video: show "Extend" in the menu (FRG-54). False where the page has its own Extend button.
+  showExtend?: boolean;
 };
 
-export default function SendToMenu({ jobId, onOpenInGenerate, align = "left", kind = "image", presetId }: SendToMenuProps) {
+// The input kind a preset needs to take this kind of result (FRG-130).
+const INPUT_KIND = { image: "image", video: "video", "3d": "model" } as const;
+
+export default function SendToMenu({ jobId, onOpenInGenerate, align = "left", kind = "image", presetId, showExtend = true }: SendToMenuProps) {
   const [targets, setTargets] = useState<Preset[]>([]);
+  const [extendable, setExtendable] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
-    loadPresets().then((list) =>
-      setTargets(
-        kind === "video"
-          ? list.filter((p) => p.id === presetId && canExtend(list, p.id))
-          : list.filter((p) => p.inputs.some((input) => input.kind === "image")),
-      ),
-    );
-  }, [kind, presetId]);
+    loadPresets().then((list) => {
+      setTargets(list.filter((p) => p.inputs.some((input) => input.kind === INPUT_KIND[kind])));
+      setExtendable(kind === "video" && showExtend && canExtend(list, presetId));
+    });
+  }, [kind, presetId, showExtend]);
 
   // Close the menu when the user clicks anywhere else.
   useEffect(() => {
@@ -150,7 +155,7 @@ export default function SendToMenu({ jobId, onOpenInGenerate, align = "left", ki
     }
   }
 
-  if (targets.length === 0) return null;
+  if (targets.length === 0 && !extendable) return null;
 
   return (
     <div className="send-to" onClick={(event) => event.stopPropagation()}>
@@ -159,7 +164,7 @@ export default function SendToMenu({ jobId, onOpenInGenerate, align = "left", ki
       </button>
       {open && (
         <div className={`send-to-menu ${align}`}>
-          {kind === "video" && (
+          {extendable && (
             <div className="send-to-item">
               <span>Extend (continue from the last frame)</span>
               <button type="button" onClick={extend}>
@@ -167,7 +172,7 @@ export default function SendToMenu({ jobId, onOpenInGenerate, align = "left", ki
               </button>
             </div>
           )}
-          {kind === "image" && targets.map((preset) => (
+          {targets.map((preset) => (
             <div key={preset.id} className="send-to-item">
               <span>{preset.sendToLabel || preset.name}</span>
               <button type="button" onClick={() => send(preset, "generate")}>

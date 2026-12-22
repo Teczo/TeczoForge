@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { HttpError } from "./httpError.js";
-import { loadPreset } from "./presets.js";
+import { loadPreset, MODEL_NAME_PATTERN, VIDEO_NAME_PATTERN } from "./presets.js";
+import { kindOfFile } from "./outputKinds.js";
 import type { Preset } from "./presets.js";
 import { findJob, findUsedIn } from "./db.js";
 import type { Job } from "./db.js";
@@ -45,13 +46,29 @@ export async function sendToHandler(req: Request, res: Response) {
 }
 
 // Check a "Send to" and copy the picture: the finished job, the preset, and the inputs with the
-// picture as the start image.
+// picture as the start image. A finished 3D model goes to a "model" input and a finished video to
+// a "video" input (FRG-130). Those are not copied: the input is the file name in data/outputs, and
+// inputs.ts puts the file into ComfyUI when the job is queued.
 async function sendToInputs(sourceJobId: string, presetId: unknown): Promise<{ source: Job; preset: Preset; inputs: Record<string, unknown> }> {
   const source = await findJob(sourceJobId);
   if (!source) throw new HttpError(404, "There is no job with this id.");
-  if (source.status !== "done" || !source.imageUrl) throw new HttpError(409, "Only a finished picture can be sent.");
+  if (source.status !== "done" || !source.imageUrl) throw new HttpError(409, "Only a finished result can be sent.");
 
   const { preset } = await loadPreset(presetId);
+  const fileName = source.imageUrl.replace(/^\/api\/outputs\//, "");
+  const sourceKind = source.outputKind ?? kindOfFile(fileName);
+  if (sourceKind === "3d" || sourceKind === "video") {
+    const inputKind = sourceKind === "3d" ? "model" : "video";
+    const fileInput = preset.inputs.find((input) => input.kind === inputKind);
+    if (!fileInput) {
+      throw new HttpError(400, `The preset "${preset.name}" cannot use a ${sourceKind === "3d" ? "3D model" : "video"}.`);
+    }
+    if (!(sourceKind === "3d" ? MODEL_NAME_PATTERN : VIDEO_NAME_PATTERN).test(fileName)) {
+      throw new HttpError(400, `This ${sourceKind === "3d" ? "3D model" : "video"} has a file name that cannot be used here.`);
+    }
+    return { source, preset, inputs: { [fileInput.key]: fileName } };
+  }
+
   const imageInput = preset.inputs.find((input) => input.kind === "image");
   if (!imageInput) throw new HttpError(400, `The preset "${preset.name}" has no start image.`);
 
@@ -67,7 +84,10 @@ async function sendToInputs(sourceJobId: string, presetId: unknown): Promise<{ s
 export async function sendToBoard(sourceJobId: string, presetId: unknown, createdBy: string | null): Promise<Job> {
   const { source, preset, inputs } = await sendToInputs(sourceJobId, presetId);
   const label = preset.sendToLabel || preset.name;
-  const from = source.title ?? String((source.inputs as Record<string, unknown>)?.prompt ?? "a picture");
+  // A 3D model has no prompt, so its file name is used instead (FRG-130).
+  const from =
+    source.title ??
+    (String((source.inputs as Record<string, unknown>)?.prompt ?? "") || (source.imageUrl?.replace(/^\/api\/outputs\//, "") ?? "a picture"));
   const toWrite = preset.inputs.filter((input) => input.kind === "text" && input.default === undefined);
   return await createDraft({
     presetId: preset.id,
