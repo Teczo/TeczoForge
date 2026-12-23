@@ -932,6 +932,16 @@ svg.lucide {
   display: none;
 }
 
+/* The player gets its own line, and a shorter slider, so Play / Pause is not cut off. */
+.branch-animation .model-viewer-player {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.branch-animation .model-viewer-player input[type="range"] {
+  min-width: 30px;
+}
+
 .model-viewer-canvas {
   position: absolute;
   inset: 0;
