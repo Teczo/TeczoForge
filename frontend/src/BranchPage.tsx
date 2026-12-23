@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { AudioLines, Box, ChevronDown, Download, Film, GitBranch, ImageIcon, Maximize, Maximize2, Minimize2, Music, Pencil, Plus, RotateCcw, Trash2, Wand2, X } from "lucide-react";
 import type { Project } from "./App";
+import { AnimateBox, AnimationBadge, AnimationBody } from "./BranchAnimation";
+import type { AnimationAction, AnimationInfo } from "./BranchAnimation";
 import { askConfirm, askText } from "./dialogs";
 import { describeProgress } from "./Generate";
 import type { Preset, Progress } from "./Generate";
@@ -33,7 +35,10 @@ type BranchNode = {
   id: string;
   parentId: string | null;
   // "media": a node that made a job from a preset (FRG-124). Its prompt is the generation prompt.
-  kind: "text" | "media";
+  // "animation": a 3D model that gets a movement, in four steps (FRG-138, see BranchAnimation.tsx).
+  kind: "text" | "media" | "animation";
+  animation?: { jobs: Record<string, string> };
+  animationInfo?: AnimationInfo;
   media: MediaLabel | null;
   presetId?: string;
   jobId?: string;
@@ -69,6 +74,8 @@ const MAX_ZOOM = 2;
 const MAX_PROMPT_LENGTH = 8000;
 // Follow running jobs this often (FRG-125). Never more than once a second.
 const JOB_POLL_MS = 1000;
+// Follow running animations this often (FRG-138).
+const ANIMATION_POLL_MS = 1500;
 
 // The preset each media kind uses when the list has it (FRG-125). Otherwise the first that fits.
 const DEFAULT_PRESET: Record<MediaKind, string> = { image: "text-to-image-basic", music: "music-ace-step-xl", speech: "" };
@@ -359,17 +366,48 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
     return () => clearInterval(timer);
   }, [runningJobs]);
 
-  // Make a media node below `parent` with a preset (the FRG-124 route).
-  async function createMedia(parent: BranchNode, presetId: string, inputs: Record<string, unknown>) {
+  // Follow the animations that run now (FRG-138). The backend starts the next step by itself, so the
+  // whole node is read again, not one job.
+  const putNode = (node: BranchNode) =>
+    // Keep the place on this screen: the node may be dragged now.
+    setCanvas((c) => c && { ...c, nodes: c.nodes.map((n) => (n.id === node.id ? { ...node, x: n.x, y: n.y } : n)) });
+  const runningAnimations = nodes.flatMap((n) => (n.animationInfo?.state === "running" ? [n.id] : [])).join(",");
+  useEffect(() => {
+    if (runningAnimations === "") return;
+    let busy = false;
+    let closed = false;
+    const timer = setInterval(async () => {
+      if (busy) return; // The last round has not answered yet.
+      busy = true;
+      try {
+        for (const id of runningAnimations.split(",")) {
+          const response = await fetch(`/api/branch/nodes/${id}`).catch(() => null);
+          const body = response?.ok ? await response.json().catch(() => null) : null;
+          if (body && !closed) putNode(body.node);
+        }
+      } finally {
+        busy = false;
+      }
+    }, ANIMATION_POLL_MS);
+    return () => {
+      closed = true;
+      clearInterval(timer);
+    };
+  }, [runningAnimations]);
+
+  // Make a node below `parent` with a preset (the FRG-124 route).
+  const createMedia = (parent: BranchNode, presetId: string, inputs: Record<string, unknown>) => createChild(parent, "generate", { presetId, inputs });
+
+  async function createChild(parent: BranchNode, route: "generate" | "animate", values: Record<string, unknown>) {
     if (creating || asking) return;
     setCreating(true);
     setNotice(null);
     try {
       const place = placeChild(parent);
-      const response = await fetch(`/api/branch/nodes/${parent.id}/generate`, {
+      const response = await fetch(`/api/branch/nodes/${parent.id}/${route}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ presetId, inputs, x: place.x, y: place.y }),
+        body: JSON.stringify({ ...values, x: place.x, y: place.y }),
       });
       if (!response.ok) throw new Error(await errorOf(response));
       const { node } = await response.json();
@@ -400,6 +438,29 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
     }
     const job = await response.json();
     setCanvas((c) => c && { ...c, nodes: c.nodes.map((n) => (n.id === node.id ? { ...n, job: { status: job.status, progress: null, outputUrl: null, outputKind: null, error: job.error ?? null } } : n)) });
+  }
+
+  // The buttons of an animation card (FRG-138): use the video, make a new video, or try a step again.
+  async function animationAction(node: BranchNode, action: AnimationAction) {
+    setNotice(null);
+    const response = await fetch(`/api/branch/nodes/${node.id}/animation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }).catch(() => null);
+    if (response?.ok) putNode((await response.json()).node);
+    else setNotice(response ? await errorOf(response) : "The backend cannot be reached.");
+  }
+
+  // Cancel the running step of an animation. The card then shows that the step was cancelled.
+  async function cancelStep(node: BranchNode, step: string) {
+    const response = await fetch(`/api/jobs/${node.animation?.jobs[step]}/cancel`, { method: "POST" }).catch(() => null);
+    if (!response?.ok) {
+      setNotice(response ? await errorOf(response) : "The backend cannot be reached.");
+      return;
+    }
+    const again = await fetch(`/api/branch/nodes/${node.id}`).catch(() => null);
+    if (again?.ok) putNode((await again.json()).node);
   }
 
   // Load the canvas with all its nodes.
@@ -676,6 +737,9 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
             onCreate={(presetId, inputs) => createMedia(node, presetId, inputs)}
             onCancelJob={() => cancelJob(node)}
             onRetry={() => retry(node)}
+            onAnimate={(prompt, presetId) => createChild(node, "animate", { prompt, presetId })}
+            onAnimationAction={(action) => animationAction(node, action)}
+            onCancelStep={(step) => cancelStep(node, step)}
           />
         ))}
 
@@ -787,9 +851,13 @@ type NodeCardProps = {
   onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // The Create box (FRG-125).
   onCancelJob: () => void; // Media nodes: cancel the running job.
   onRetry: () => void; // Media nodes: a new node with the same values, after a failed job.
+  onAnimate: (prompt: string, presetId: string) => void; // 3D models: a new animation below (FRG-138).
+  onAnimationAction: (action: AnimationAction) => Promise<void>; // Animation nodes.
+  onCancelStep: (step: string) => Promise<void>; // Animation nodes: cancel the running step.
 };
 
-function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets, canCreate, onCreate, onCancelJob, onRetry }: NodeCardProps) {
+function NodeCard(props: NodeCardProps) {
+  const { node, onHeight, onPointerDown, onBranch, canBranch, presets, canCreate, onCreate, onCancelJob, onRetry } = props;
   const ref = useRef<HTMLDivElement>(null);
   const onHeightRef = useRef(onHeight);
   onHeightRef.current = onHeight;
@@ -823,8 +891,9 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets,
       style={{ left: node.x, top: node.y, width: NODE_WIDTH }}
     >
       <div className="mb-2 flex items-center gap-2">
-        <Badge tone={node.kind === "media" ? "neutral" : node.model === "qwen" ? "accent" : "special"}>{node.modelLabel}</Badge>
+        <Badge tone={node.kind !== "text" ? "neutral" : node.model === "qwen" ? "accent" : "special"}>{node.modelLabel}</Badge>
         {node.kind === "media" && <JobBadge job={node.job} />}
+        {node.animationInfo && <AnimationBadge info={node.animationInfo} />}
         {node.status === "streaming" && <span className="text-xs text-ink-3">Answering...</span>}
         {(overflows || expanded) && (
           <button
@@ -840,7 +909,9 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets,
         )}
       </div>
       {node.kind === "media" ? (
-        <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} presets={presets} onCreate={onCreate} />
+        <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} presets={presets} onCreate={onCreate} onAnimate={props.onAnimate} />
+      ) : node.animationInfo ? (
+        <AnimationBody prompt={node.prompt} info={node.animationInfo} onAction={props.onAnimationAction} onCancel={props.onCancelStep} />
       ) : (
         <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
       )}
@@ -857,7 +928,7 @@ function NodeCard({ node, onHeight, onPointerDown, onBranch, canBranch, presets,
       )}
       {node.note && <div className="mt-2 text-xs text-ink-3">{node.note}</div>}
       {node.error && <div className="mt-2 text-xs text-danger">{node.error}</div>}
-      {node.kind !== "media" && node.media && node.status === "done" && (
+      {node.kind === "text" && node.media && node.status === "done" && (
         <CreateBox key={`${node.media.kind}:${node.media.prompt}`} media={node.media} presets={presets} disabled={!canCreate} onCreate={onCreate} />
       )}
       {node.status !== "streaming" && node.suggestions.length > 0 && (
@@ -1084,9 +1155,10 @@ type MediaBodyProps = {
   canRetry: boolean;
   presets: Preset[];
   onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // A child made from this node's picture (FRG-126).
+  onAnimate: (prompt: string, presetId: string) => void; // A child made from this node's 3D model (FRG-138).
 };
 
-function MediaBody({ node, onCancel, onRetry, canRetry, presets, onCreate }: MediaBodyProps) {
+function MediaBody({ node, onCancel, onRetry, canRetry, presets, onCreate, onAnimate }: MediaBodyProps) {
   const [showAll, setShowAll] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [open3d, setOpen3d] = useState(false);
@@ -1143,6 +1215,7 @@ function MediaBody({ node, onCancel, onRetry, canRetry, presets, onCreate }: Med
             </a>
           </div>
           {job.outputKind === "image" && <PictureActions presets={presets} disabled={!canRetry} onCreate={onCreate} />}
+          {job.outputKind === "3d" && <AnimateBox presets={presets} disabled={!canRetry} onAnimate={onAnimate} />}
         </div>
       )}
 
