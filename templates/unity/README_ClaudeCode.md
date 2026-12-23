@@ -28,6 +28,20 @@ These are the instructions for Claude Code. Follow them when you use these asset
 - Scale each model so its height in the scene is its `target_height_m` (in metres) from the manifest.
   Measure the model's bounds after import, then set the scale. Do not guess the scale.
 
+### Characters with a skeleton (.fbx)
+
+- An asset with an `fbxPath` in the manifest is a character with a skeleton. It is in this folder twice:
+  the `.glb` (`path`) and the `.fbx` (`fbxPath`). In Unity, use the `.fbx`, not the `.glb`.
+- Set the Rig of the `.fbx` to Humanoid: Inspector, Rig tab, Animation Type = Humanoid, Apply
+  (in a script: `ModelImporter.animationType = ModelImporterAnimationType.Human`).
+  Changing import settings is allowed: it does not change the file itself.
+- `clips` in the manifest lists the animation clips inside the file, for example `["Walk", "Idle"]`.
+  Unity shows them with the skeleton's name in front, for example `Armature|Walk`.
+  An empty list means the character has a skeleton but no animation.
+- Animator Controllers are not in this folder. Make them in the project, outside this folder.
+- If a character has `"fbxPath": null` but its `.glb` has a skeleton, the `.fbx` could not be made.
+  Tell Jaya: Blender must be set up in TeczoForge, then the game must be exported again.
+
 ## 4. Assets that are not ready
 
 - Some assets have `"status": "missing"` and `"path": null`. They are not approved in TeczoForge yet.
@@ -39,8 +53,10 @@ These are the instructions for Claude Code. Follow them when you use these asset
 
 ## 5. Needs: work that is not done yet
 
-- An asset's `needs` list (`rigging`, `animation`, `transparent_bg`, `tiling`) is work that is NOT done yet.
-  For example, a sprite with `transparent_bg` still has a background.
+- An asset's `needs` list in the manifest (`rigging`, `animation`, `transparent_bg`, `tiling`) is work that is
+  NOT done yet. For example, a sprite with `transparent_bg` still has a background.
+- Needs that TeczoForge has finished are not in this list. The design file still names every need,
+  so for open work look only at the manifest.
 - Do not pretend it is done. Make a list for Jaya: each asset id with its open needs.
 
 ## 6. Import settings
