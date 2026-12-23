@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import type { GameAsset } from "./db.js";
 import { HttpError } from "./httpError.js";
 import { sendError } from "./jobs.js";
 import { presetFolderExists } from "./presets.js";
@@ -47,20 +48,49 @@ export const IMAGE_PRESET = "text-to-image-basic";
 const MODEL_PRESET = "image-to-3d-trellis2";
 const MUSIC_PRESET = "music-ace-step-xl";
 
-// Needs that TeczoForge can do itself (FRG-96): each one is an extra step after the picture, with
-// this preset. The order here is the order of the steps: tiling first, then the background.
-// rigging and animation are not here: they are always done by hand.
+// The needs of a picture that TeczoForge can do itself (FRG-96): each one is an extra step after the
+// picture, with this preset. The order here is the order of the steps: tiling first, then the background.
 const NEED_PRESETS: { need: string; preset: string }[] = [
   { need: "tiling", preset: "texture-make-tileable" },
   { need: "transparent_bg", preset: "image-remove-bg" },
 ];
 
-// The extra steps of a picture asset for its needs, in order. Only picture types get them (models
-// are left alone: the 3D preset already removes the background). A need only gets a step when its
-// preset folder is installed; otherwise it stays "to do by hand".
+// The third step of a model with the need rigging or animation (FRG-137): it adds a skeleton.
+// Putting motions on the character is not a step: Jaya does that on the Animate page.
+export const RIG_PRESET = "rig-skintokens";
+const RIG_NEEDS = ["rigging", "animation"];
+
+// The extra steps of an asset for its needs, in order: for a picture type one step per need, for a
+// model the rig step. (A model never gets the picture steps: the 3D preset already removes the
+// background.) A step is only added when its preset folder is installed; otherwise the need stays
+// "to do by hand".
 export function needPresets(type: string, needs: string[]): string[] {
+  if (type === "model") return RIG_NEEDS.some((need) => needs.includes(need)) && presetFolderExists(RIG_PRESET) ? [RIG_PRESET] : [];
   if (!isAssetType(type) || !ASSET_TYPES[type].image) return [];
   return NEED_PRESETS.filter((item) => needs.includes(item.need) && presetFolderExists(item.preset)).map((item) => item.preset);
+}
+
+// ---- The needs of a saved asset (FRG-137) ----
+
+type AssetWithSteps = Pick<GameAsset, "needs" | "steps" | "animatedJobId">;
+
+// The step of an asset that does this need, or undefined when the need is done by hand.
+function stepOfNeed(asset: AssetWithSteps, need: string) {
+  const preset = RIG_NEEDS.includes(need) ? RIG_PRESET : NEED_PRESETS.find((item) => item.need === need)?.preset;
+  return asset.steps.find((step) => step.presetId === preset);
+}
+
+// Does this asset need an animated character from the Animate page? Only a model with a rig step does.
+export function needsAnimation(asset: AssetWithSteps): boolean {
+  return asset.needs.includes("animation") && asset.steps.some((step) => step.presetId === RIG_PRESET);
+}
+
+// The needs that are not finished yet, for the export.
+export function openNeeds(asset: AssetWithSteps): string[] {
+  return asset.needs.filter((need) => {
+    if (need === "animation" && needsAnimation(asset)) return !asset.animatedJobId;
+    return !stepOfNeed(asset, need)?.approvedJobId;
+  });
 }
 
 type AssetType = "model" | "texture" | "sprite" | "background" | "ui" | "icon" | "music" | "sfx";
@@ -451,6 +481,7 @@ function stepsFor(type: AssetType, prompt: string, needs: string[], game: GamePl
     return [
       { preset: IMAGE_PRESET, prompt: firstStepPrompt(game, type, prompt) },
       { preset: MODEL_PRESET, prompt: "" },
+      ...needPresets(type, needs).map((preset) => ({ preset, prompt: "" })), // The rig step uses the approved 3D model.
     ];
   }
   if (type === "sfx") return [];

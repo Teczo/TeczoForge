@@ -81,8 +81,12 @@ async function sendToInputs(sourceJobId: string, presetId: unknown): Promise<{ s
 // games (FRG-69): approving a model's reference picture makes its 3D card this way.
 // The card is named after the menu item and the picture, for example "Animate: Cozy bookshop".
 // Its prompt (if the preset has one) is still empty: the user writes it with Edit.
-export async function sendToBoard(sourceJobId: string, presetId: unknown, createdBy: string | null): Promise<Job> {
+// values: other inputs to set, for example { detail: 50000 } (FRG-137). Ones the preset does not have are left out.
+export async function sendToBoard(sourceJobId: string, presetId: unknown, createdBy: string | null, values: Record<string, unknown> = {}): Promise<Job> {
   const { source, preset, inputs } = await sendToInputs(sourceJobId, presetId);
+  for (const input of preset.inputs) {
+    if (values[input.key] !== undefined) inputs[input.key] = values[input.key];
+  }
   const label = preset.sendToLabel || preset.name;
   // A 3D model has no prompt, so its file name is used instead (FRG-130).
   const from =

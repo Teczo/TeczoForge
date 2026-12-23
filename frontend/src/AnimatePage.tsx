@@ -150,6 +150,7 @@ export default function AnimatePage({ rigJobId }: { rigJobId: string }) {
   const [rig, setRig] = useState<Job | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picture, setPicture] = useState<Picture | null | undefined>(undefined); // undefined: still looking.
+  const [asset, setAsset] = useState<RigAsset | null>(null); // The game asset this character is for, if any.
   const [motions, setMotions] = useState<Job[] | null>(null);
   const [motionsError, setMotionsError] = useState<string | null>(null);
   const [presets, setPresets] = useState<Preset[] | null>(null);
@@ -190,6 +191,10 @@ export default function AnimatePage({ rigJobId }: { rigJobId: string }) {
         if (job.status !== "done" || !job.imageUrl) return setLoadError("This job has no finished 3D model.");
         if (!job.rig) return setLoadError('This 3D model has no skeleton. Rig it first with "Rig this model".');
         setRig(job);
+        // Without an answer the page still works, only without "Use for this asset".
+        ask<{ asset: RigAsset | null }>(`/api/games/asset-of-rig/${job.id}`)
+          .then((answer) => !stale && setAsset(answer.asset))
+          .catch(() => {});
         const found = await findPicture(job);
         if (!stale) setPicture(found);
       } catch (error) {
@@ -365,7 +370,7 @@ export default function AnimatePage({ rigJobId }: { rigJobId: string }) {
             </Notice>
           )}
           {result ? (
-            <ResultPanel job={result.job} clips={result.clips} onAgain={startAgain} />
+            <ResultPanel job={result.job} clips={result.clips} asset={asset} onAgain={startAgain} />
           ) : (
             <>
               <Tabs
@@ -702,10 +707,59 @@ function StepRow({ label, step, run, done, onTryAgain }: StepRowProps) {
   );
 }
 
-function ResultPanel({ job, clips, onAgain }: { job: Job; clips: Clip[]; onAgain: () => void }) {
+// The game asset this character is for (FRG-137), as GET /api/games/asset-of-rig/<job id> returns it.
+type RigAsset = { gameId: string; id: string; assetId: string; gameName: string };
+
+// "Use for this asset" (FRG-137): the export of the game then uses this animated character.
+// Shows nothing if the character is not for a game asset that needs an animation.
+function UseForAsset({ jobId, asset }: { jobId: string; asset: RigAsset | null }) {
+  const [state, setState] = useState<"ready" | "saving" | "used">("ready");
+  const [error, setError] = useState<string | null>(null);
+  if (!asset) return null;
+
+  async function use() {
+    setState("saving");
+    setError(null);
+    try {
+      await ask(`/api/games/${asset!.gameId}/assets/${asset!.id}/animated`, { jobId });
+      setState("used");
+    } catch (problem) {
+      setError((problem as Error).message);
+      setState("ready");
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-line p-3 text-sm text-ink-2">
+      <div className="wrap-anywhere">
+        This character is for <span className="font-medium text-ink">{asset.assetId}</span> in the game {asset.gameName}.
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {state === "used" ? (
+          <span className="inline-flex items-center gap-1.5 text-success">
+            <Check {...ICON} /> The game uses this animated character.
+          </span>
+        ) : (
+          <Button variant="primary" onClick={use} disabled={state === "saving"}>
+            {state === "saving" ? "Saving..." : "Use for this asset"}
+          </Button>
+        )}
+        <a className={btn()} href={`#/games/${asset.gameId}`}>
+          Back to the game
+        </a>
+      </div>
+      {error && <div className="mt-2 text-[13px] wrap-anywhere text-danger">{error}</div>}
+    </div>
+  );
+}
+
+type ResultPanelProps = { job: Job; clips: Clip[]; asset: RigAsset | null; onAgain: () => void };
+
+function ResultPanel({ job, clips, asset, onAgain }: ResultPanelProps) {
   return (
     <>
       <Notice tone="success">The animated character is ready. It is also in the Gallery.</Notice>
+      <UseForAsset key={job.id} jobId={job.id} asset={asset} />
       <h2 className={`${SECTION_TITLE} mt-4 mb-2`}>{clips.length === 1 ? "1 clip" : `${clips.length} clips`} in this file</h2>
       <ul className="m-0 space-y-1 pl-5 text-sm wrap-anywhere text-ink-2">
         {clips.map((clip) => (
@@ -713,7 +767,7 @@ function ResultPanel({ job, clips, onAgain }: { job: Job; clips: Clip[]; onAgain
         ))}
       </ul>
       <div className="mt-4 flex flex-wrap gap-2">
-        <a className={btn("primary")} href={job.imageUrl!} download>
+        <a className={btn(asset ? "secondary" : "primary")} href={job.imageUrl!} download>
           <Download {...ICON} /> Download
         </a>
         <FbxButton jobId={job.id} />

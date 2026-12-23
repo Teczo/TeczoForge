@@ -3,7 +3,7 @@ import type { Collection } from "mongodb";
 import { HttpError } from "./httpError.js";
 import { averageDurationsByPreset, findReadyDrafts, GAME_ASSET_STATUSES, getBatchesCollection, getGameAssetsCollection, getGamesCollection, getProjectsCollection, safeMessage } from "./db.js";
 import type { Batch, Game, GameAsset, GameAssetStatus, Job } from "./db.js";
-import { checkGameFile, conceptPrompt, firstStepPrompt, IMAGE_PRESET, readGameFileBody } from "./gameFile.js";
+import { checkGameFile, conceptPrompt, firstStepPrompt, IMAGE_PRESET, needsAnimation, readGameFileBody, RIG_PRESET } from "./gameFile.js";
 import type { PlannedAsset } from "./gameFile.js";
 import { findAnyJob, JOB_ID_PATTERN, onJobDone, sendError } from "./jobs.js";
 import { createDraft, runDraft } from "./drafts.js";
@@ -367,14 +367,20 @@ export async function makeConceptHandler(req: Request, res: Response) {
 // first step without an approved result. On that step:
 // - Approve a finished result. If the asset has a next step, it gets its card at once, made from the
 //   approved result with "Send to" (sendTo.ts) and put into the game's batch (FRG-98): a model's 3D
-//   step, or a picture's need steps (FRG-96: make tileable, remove background). The last step
-//   approved: the asset is approved.
+//   step and rig step (FRG-137), or a picture's need steps (FRG-96: make tileable, remove background).
+//   The last step approved: the asset is approved.
+// - Animate (FRG-137): a rigged character with the need "animation" stays in "review" after its last
+//   step, until an animated character is chosen with "Use for this asset" on the Animate page.
 // - Make variant: a new card with the same preset and values, a new seed, and the asset's prompt,
 //   also put into the game's batch (FRG-98).
 // - Edit prompt: saved on the asset, used for the next variant (first step only).
 // External assets: "Mark as done by hand" approves them with no file.
 
 const MAX_PROMPT_LENGTH = 2000; // The same limit as the design file (gameFile.ts).
+
+// A character that gets a skeleton has fewer triangles (FRG-137): "Game character" in the 3D preset.
+// Other models keep the preset's own value.
+const CHARACTER_DETAIL = 50000;
 
 // The asset of a /api/games/<id>/assets/<assetId>/... route (assetId: the record id), or 404.
 async function loadAsset(req: Request, game: Game): Promise<GameAsset> {
@@ -389,6 +395,8 @@ function findAsset(id: string): Promise<GameAsset | null> {
   return withGames(({ assets }) => assets.findOne({ id }, { projection: { _id: 0 } }));
 }
 
+const NOTHING_TO_REVIEW = "Every step of this asset is already approved.";
+
 // The step being worked on: the first one without an approved result, or -1 when all are approved.
 function currentStepIndex(asset: GameAsset): number {
   return asset.steps.findIndex((step) => !step.approvedJobId);
@@ -398,7 +406,7 @@ function currentStepIndex(asset: GameAsset): number {
 // Body: { "jobId": "<a finished result of the current step>" }.
 // Saves it as the step's approvedJobId. If the asset has another step (the 3D step, or a need step), its
 // card is made from the approved picture and put into the game's batch (FRG-98), and the asset is
-// "generating" again. Otherwise the asset is "approved".
+// "generating" again. Otherwise the asset is "approved", or still "review" when it needs an animation (FRG-137).
 // Answer: { asset, errors, note }. note: for example "Added to the paused batch ...", or null.
 export async function approveHandler(req: Request, res: Response) {
   try {
@@ -407,18 +415,19 @@ export async function approveHandler(req: Request, res: Response) {
     const jobId = req.body?.jobId;
     if (typeof jobId !== "string" || !JOB_ID_PATTERN.test(jobId)) throw new HttpError(400, "jobId must be a job id.");
     const index = currentStepIndex(asset);
-    if (asset.status === "approved" || index < 0) throw new HttpError(400, "This asset is already approved.");
+    if (asset.status === "approved" || index < 0) throw new HttpError(400, NOTHING_TO_REVIEW);
     const step = asset.steps[index];
     if (!step.jobIds.includes(jobId)) throw new HttpError(400, "This result does not belong to the step of this asset that is being reviewed.");
     const job = await findAnyJob(jobId);
     if (!job || job.status !== "done") throw new HttpError(400, "This result is not finished yet.");
 
     const next = asset.steps[index + 1];
+    const status: GameAssetStatus = next ? "generating" : needsAnimation(asset) ? "review" : "approved";
     // Save the approval only if nobody approved this step in the meantime (two clicks at once).
     const claimed = await withGames(({ assets }) =>
       assets.updateOne(
         { id: asset.id, [`steps.${index}.approvedJobId`]: null },
-        { $set: { [`steps.${index}.approvedJobId`]: jobId, status: next ? "generating" : "approved" } },
+        { $set: { [`steps.${index}.approvedJobId`]: jobId, status } },
       ),
     );
     if (claimed.matchedCount === 0) throw new HttpError(409, "This step was already approved. Refresh the page.");
@@ -428,7 +437,9 @@ export async function approveHandler(req: Request, res: Response) {
     if (next) {
       let card: Job;
       try {
-        card = await sendToBoard(jobId, next.presetId, res.locals.username ?? null); // Set by requireLogin in auth.ts.
+        const willBeRigged = asset.steps.some((other) => other.presetId === RIG_PRESET);
+        const values = willBeRigged ? { detail: CHARACTER_DETAIL } : {};
+        card = await sendToBoard(jobId, next.presetId, res.locals.username ?? null, values); // Set by requireLogin in auth.ts.
       } catch (error) {
         // The next card could not be made: take the approval back, so it can be tried again.
         await withGames(({ assets }) =>
@@ -445,6 +456,52 @@ export async function approveHandler(req: Request, res: Response) {
   }
 }
 
+// GET /api/games/asset-of-rig/<job id> (FRG-137)
+// The Animate page asks: is this rigged character the approved one of a game asset that needs an animation?
+// Answer: { asset: { gameId, id, assetId, gameName } }, or { asset: null }.
+export async function assetOfRigHandler(req: Request, res: Response) {
+  try {
+    const jobId = String(req.params.jobId);
+    if (!JOB_ID_PATTERN.test(jobId)) throw new HttpError(400, "This is not a job id.");
+    const answer = await withGames(async ({ games, assets }) => {
+      const asset = await assets.findOne({ "steps.approvedJobId": jobId, removed: false }, { projection: { _id: 0 } });
+      if (!asset || !needsAnimation(asset) || approvedRig(asset) !== jobId) return null;
+      const game = await games.findOne({ id: asset.gameId }, { projection: { _id: 0, name: 1 } });
+      return game ? { gameId: asset.gameId, id: asset.id, assetId: asset.assetId, gameName: game.name } : null;
+    });
+    res.json({ asset: answer });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// The approved rigged character of an asset, or null.
+function approvedRig(asset: GameAsset): string | null {
+  return asset.steps.find((step) => step.presetId === RIG_PRESET)?.approvedJobId ?? null;
+}
+
+// POST /api/games/<id>/assets/<assetId>/animated (FRG-137)
+// Body: { "jobId": "<a finished animated character>" }. "Use for this asset" on the Animate page.
+// It must be made from the approved rigged character of this asset. The asset is then approved, and the
+// export uses this file. It can be sent again later, to use another animation. Answer: the asset.
+export async function useAnimatedHandler(req: Request, res: Response) {
+  try {
+    const game = await loadGame(req);
+    const asset = await loadAsset(req, game);
+    const jobId = req.body?.jobId;
+    if (typeof jobId !== "string" || !JOB_ID_PATTERN.test(jobId)) throw new HttpError(400, "jobId must be a job id.");
+    if (!needsAnimation(asset)) throw new HttpError(400, "This asset has no skeleton step with an animation, so it cannot use an animated character.");
+    if (currentStepIndex(asset) >= 0) throw new HttpError(400, "Approve the rigged character of this asset first.");
+    const job = await findAnyJob(jobId);
+    if (!job || job.status !== "done" || !job.animation) throw new HttpError(400, "This is not a finished animated character.");
+    if (job.animation.rigJobId !== approvedRig(asset)) throw new HttpError(400, "This animation was made with another character, not with the approved one of this asset.");
+    await withGames(({ assets }) => assets.updateOne({ id: asset.id }, { $set: { animatedJobId: jobId, status: "approved" } }));
+    res.json(await findAsset(asset.id));
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
 // POST /api/games/<id>/assets/<assetId>/variant
 // "Make variant": a new card for the current step, with the same preset and values as its newest
 // card, a new random seed, and (first step) the asset's prompt as it is now. Put into the game's
@@ -454,7 +511,7 @@ export async function variantHandler(req: Request, res: Response) {
     const game = await loadGame(req);
     const asset = await loadAsset(req, game);
     const index = currentStepIndex(asset);
-    if (asset.status === "approved" || index < 0) throw new HttpError(400, "This asset is already approved.");
+    if (asset.status === "approved" || index < 0) throw new HttpError(400, NOTHING_TO_REVIEW);
     if (asset.source === "external") throw new HttpError(400, "External assets are not made by TeczoForge.");
     const lastJobId = asset.steps[index].jobIds.at(-1);
     if (!lastJobId) throw new HttpError(400, "This asset has no card yet. Create the asset cards first.");
@@ -617,7 +674,7 @@ onJobDone((job) => {
 
 // POST /api/games/<id>/export (FRG-70)
 // Writes the Unity-ready folder {GAME_EXPORT_DIR}/{CODE}_Assets/ (see gameExport.ts). Only writes
-// and overwrites; nothing in the folder is deleted. Answer: { folder, written, overwritten, missing, problems }.
+// and overwrites; nothing in the folder is deleted. Answer: { folder, written, overwritten, missing, problems, notes }.
 export async function exportGameHandler(req: Request, res: Response) {
   try {
     const game = await loadGame(req);

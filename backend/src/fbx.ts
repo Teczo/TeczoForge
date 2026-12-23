@@ -27,14 +27,16 @@ const exists = (file: string) => access(file).then(() => true, () => false);
 // Answer when the file is ready: { "url": "/api/fbx/<name>.fbx" }.
 export async function fbxHandler(req: Request, res: Response) {
   try {
-    res.json({ url: await fbxOfJob(String(req.params.id)) });
+    res.json({ url: `/api/fbx/${await fbxOfJob(String(req.params.id))}` });
   } catch (error) {
     sendError(res, error);
   }
 }
 
-// The address of the .fbx of a rigged or animated character. Makes the file if there is none yet.
-async function fbxOfJob(jobId: string): Promise<string> {
+// The name of the .fbx in data/fbx of a rigged or animated character. Makes the file if there is none yet.
+// waitForOther: wait while another .fbx is being made, instead of stopping with a message. The game
+// export uses it (FRG-137).
+export async function fbxOfJob(jobId: string, waitForOther = false): Promise<string> {
   if (!JOB_ID_PATTERN.test(jobId)) throw new HttpError(400, "This is not a job id.");
   const job = await findAnyJob(jobId);
   if (!job) throw new HttpError(404, "There is no job with this id.");
@@ -45,18 +47,13 @@ async function fbxOfJob(jobId: string): Promise<string> {
   }
 
   const fileName = glbName.replace(/\.glb$/i, ".fbx");
-  const url = `/api/fbx/${fileName}`;
-  if (await exists(path.join(FBX_DIR, fileName))) return url;
+  if (await exists(path.join(FBX_DIR, fileName))) return fileName;
 
-  if (BLENDER_PATH === "") {
-    throw new HttpError(503, "FBX is not set up. Put the path to blender.exe in BLENDER_PATH in backend/.env.");
-  }
-  if (path.basename(BLENDER_PATH).toLowerCase() !== "blender.exe" || !(await exists(BLENDER_PATH))) {
-    throw new HttpError(503, "Blender was not found. BLENDER_PATH in backend/.env must be the full path to blender.exe.");
-  }
+  await requireBlender();
   const glbPath = path.join(OUTPUTS_DIR, glbName);
   if (!(await exists(glbPath))) throw new HttpError(404, "This character is not in data/outputs any more.");
 
+  while (waitForOther && making && making.fileName !== fileName) await making.done.catch(() => {});
   // No "await" between this check and setting "making", so two requests can never both start.
   if (making && making.fileName !== fileName) {
     throw new HttpError(409, "Another FBX file is being made. Wait until it is done, then try again.");
@@ -66,7 +63,17 @@ async function fbxOfJob(jobId: string): Promise<string> {
     making = { fileName, done };
   }
   await making.done;
-  return url;
+  return fileName;
+}
+
+// Stop with a clear message if Blender is not set up.
+async function requireBlender(): Promise<void> {
+  if (BLENDER_PATH === "") {
+    throw new HttpError(503, "FBX is not set up. Put the path to blender.exe in BLENDER_PATH in backend/.env.");
+  }
+  if (path.basename(BLENDER_PATH).toLowerCase() !== "blender.exe" || !(await exists(BLENDER_PATH))) {
+    throw new HttpError(503, "Blender was not found. BLENDER_PATH in backend/.env must be the full path to blender.exe.");
+  }
 }
 
 // Make data/fbx/<fileName>. Blender works in its own new folder, also for its temporary files.

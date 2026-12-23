@@ -60,6 +60,7 @@ import { editPictureHandler, makeModelsHandler, moreModelHandler, morePictureHan
 import { exportPackHandler } from "./packExport.js";
 import {
   approveHandler,
+  assetOfRigHandler,
   createAssetCardsHandler,
   doneByHandHandler,
   editAssetHandler,
@@ -70,6 +71,7 @@ import {
   listGamesHandler,
   makeConceptHandler,
   presetTimesHandler,
+  useAnimatedHandler,
   variantHandler,
 } from "./games.js";
 import {
@@ -210,6 +212,8 @@ app.post("/api/games/import", express.json({ limit: "3mb" }), importGameHandler)
 app.get("/api/games", listGamesHandler);
 // The average job time per preset, for the time estimate before an import (FRG-67). Above /:id.
 app.get("/api/games/preset-times", presetTimesHandler);
+// The game asset of a rigged character, for "Use for this asset" on the Animate page (FRG-137). Above /:id.
+app.get("/api/games/asset-of-rig/:jobId", assetOfRigHandler);
 app.get("/api/games/:id", getGameHandler);
 // Concept art first, then all asset cards, then Generate all (FRG-68).
 app.post("/api/games/:id/concept", makeConceptHandler);
@@ -218,6 +222,7 @@ app.post("/api/games/:id/generate", generateAllHandler);
 // Review (FRG-69): approve a result, make a variant, edit the prompt, or mark an external asset as done by hand.
 app.post("/api/games/:id/assets/:assetId/approve", express.json(), approveHandler);
 app.post("/api/games/:id/assets/:assetId/variant", variantHandler);
+app.post("/api/games/:id/assets/:assetId/animated", express.json(), useAnimatedHandler);
 app.patch("/api/games/:id/assets/:assetId", express.json(), editAssetHandler);
 app.post("/api/games/:id/assets/:assetId/done-by-hand", doneByHandHandler);
 // Export to a Unity-ready folder with asset_manifest.json (FRG-70).
