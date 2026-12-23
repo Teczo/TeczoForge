@@ -217,6 +217,11 @@ Fill this in when the ticket that creates each part is done.
   `npm run retarget-test`. It uses `riglow_00001.glb` and `motion_00001.glb` from ComfyUI's `output\3d\`
   folder and compares joint positions with `docs/pending-presets/video-to-motion/reference.json`. It prints
   OK or FAIL for each joint and frame (each must be within 0.005). No GPU, no ComfyUI, nothing is saved.
+- Test "Download FBX" (FRG-136): set `BLENDER_PATH` in `backend/.env` and restart the backend. Open a rigged or
+  animated character in the Gallery and press "Download FBX". The file is made once (3 to 10 seconds) and kept in
+  `data/fbx/`. Without the app: `blender.exe --background --factory-startup --python-exit-code 1 --python
+  backend\blender\glb_to_fbx.py -- <in.glb> <out.fbx>` prints the number of bones, clips and pictures.
+  Made and tested with Blender 4.5 LTS. After a Blender update, check that the clips are still in the file.
 - Tests: (not set yet)
 - Lint: (not set yet)
 
