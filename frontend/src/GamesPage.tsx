@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileUp, Gamepad2, Hand } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileUp, Gamepad2, Hand, PersonStanding } from "lucide-react";
 import Media, { ModelPreview, outputKind } from "./Media";
 import BatchBar, { useActiveBatches } from "./BatchBar";
 import EstimateView from "./Estimate";
@@ -51,6 +51,7 @@ type GameAsset = {
   status: AssetStatus;
   removed: boolean;
   steps: { presetId: string; jobIds: string[]; approvedJobId: string | null }[];
+  animatedJobId?: string; // The animated character of this asset (FRG-137).
 };
 type GameDetailAnswer = {
   game: GameTile & { style: string; palette: string[]; fileName: string | null };
@@ -68,13 +69,24 @@ const NEED_LABELS: Record<string, string> = {
   tiling: "Tiling",
 };
 
-// Needs TeczoForge can do itself (FRG-96), with the preset of their step and the step name.
+// The rig step of a character (FRG-137). The same preset as RIG_PRESET in backend/src/gameFile.ts.
+const RIG_PRESET = "rig-skintokens";
+
+// Needs TeczoForge can do itself (FRG-96, FRG-137), with the preset of their step and the step name.
 // The same presets as NEED_PRESETS in backend/src/gameFile.ts. A need is only done by TeczoForge
 // when the asset really has that step (the preset was installed at import), else it stays "by hand".
 const NEED_STEPS: Record<string, { presetId: string; label: string }> = {
   tiling: { presetId: "texture-make-tileable", label: "Make tileable" },
   transparent_bg: { presetId: "image-remove-bg", label: "Remove background" },
+  rigging: { presetId: RIG_PRESET, label: "Skeleton" },
+  animation: { presetId: RIG_PRESET, label: "Skeleton" }, // After this step, Jaya animates it on the Animate page.
 };
+
+// The job of the approved rigged character of an asset with the need "animation", or null (FRG-137).
+function rigToAnimate(asset: GameAsset): string | null {
+  if (!asset.needs.includes("animation")) return null;
+  return asset.steps.find((step) => step.presetId === RIG_PRESET)?.approvedJobId ?? null;
+}
 
 // The name of a step from its preset, for example "Remove background". null for other presets.
 function needStepLabel(presetId: string): string | null {
@@ -554,7 +566,7 @@ function StatusBadge({ status }: { status: AssetStatus }) {
 
 // The needs of an asset. A need with a TeczoForge step (FRG-96: the asset has a step with its preset)
 // is done by TeczoForge. Every other need gets the "to do by hand" note: someone does it by hand after
-// the export (rigging and animation always). An external asset is made by hand as a whole.
+// the export. An external asset is made by hand as a whole.
 // stepPresets: the preset ids of the asset's steps.
 function Needs({ needs, external, stepPresets }: { needs: string[]; external: boolean; stepPresets: string[] }) {
   if (needs.length === 0 && !external) return <span className="text-ink-3">-</span>;
@@ -715,7 +727,7 @@ function GameSteps({ gameId, projectName, concept, assets, onChanged }: GameStep
       <StepBox
         number={4}
         title="Export to Unity folder"
-        text="Writes every approved asset, the concept art, the design file and asset_manifest.json into one folder. Copy it into Unity's Assets folder. Exporting again only adds and replaces files."
+        text="Writes every approved asset, the concept art, the design file and asset_manifest.json into one folder. Characters with a skeleton also get an .fbx file (a few seconds each). Copy the folder into Unity's Assets folder. Exporting again only adds and replaces files."
         done={false}
         action={<StepButton label={busy === "export" ? "Exporting..." : "Export to Unity folder"} onClick={exportGame} disabled={busy !== null} />}
       >
@@ -733,7 +745,7 @@ function GameSteps({ gameId, projectName, concept, assets, onChanged }: GameStep
 }
 
 // The answer of POST /api/games/<id>/export (ExportReport in backend/src/gameExport.ts).
-type ExportReport = { folder: string; written: string[]; overwritten: string[]; missing: string[]; problems: string[] };
+type ExportReport = { folder: string; written: string[]; overwritten: string[]; missing: string[]; problems: string[]; notes: string[] };
 
 // Where the export is, and what it did: files written and overwritten, and assets still missing.
 function ExportSummary({ report }: { report: ExportReport }) {
@@ -752,7 +764,12 @@ function ExportSummary({ report }: { report: ExportReport }) {
           Still missing (not approved yet): {report.missing.join(", ")}
         </div>
       )}
-      {report.problems.length > 0 && <ErrorList title="Some approved files could not be found." errors={report.problems} />}
+      {report.notes.map((note) => (
+        <div key={note} className="text-warning">
+          {note}
+        </div>
+      ))}
+      {report.problems.length > 0 && <ErrorList title="Some approved files could not be found or made." errors={report.problems} />}
     </div>
   );
 }
@@ -834,8 +851,8 @@ function useJobs(ids: string[], key: string): ResultJob[] {
 
 // What each step of an asset makes, shown above its results.
 function stepLabel(asset: GameAsset, index: number): string {
-  if (asset.type === "model") return index === 0 ? "Step 1 of 2: reference picture" : "Step 2 of 2: 3D model";
-  // A picture with need steps (FRG-96), for example "Step 2 of 2: Remove background".
+  if (asset.type === "model" && index < 2) return `Step ${index + 1} of ${asset.steps.length}: ${index === 0 ? "reference picture" : "3D model"}`;
+  // The steps for the needs (FRG-96, FRG-137), for example "Step 2 of 2: Remove background".
   if (asset.steps.length > 1) {
     const name = index === 0 ? "picture" : (needStepLabel(asset.steps[index].presetId) ?? asset.steps[index].presetId);
     return `Step ${index + 1} of ${asset.steps.length}: ${name}`;
@@ -852,6 +869,7 @@ type AssetReviewProps = {
 
 // The results of an asset's current step (the first step without an approved result), each with
 // Approve, plus "Make variant" and "Edit prompt". An approved asset shows its approved result.
+// A rigged character with the need "animation" has "Animate" (FRG-137): it opens the Animate page.
 // An external asset has "Mark as done by hand".
 function AssetReview({ gameId, asset, onChanged, canEditPrompt }: AssetReviewProps) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -862,9 +880,11 @@ function AssetReview({ gameId, asset, onChanged, canEditPrompt }: AssetReviewPro
 
   const stepIndex = asset.steps.findIndex((step) => !step.approvedJobId);
   const approved = asset.status === "approved" || stepIndex < 0;
-  // Approved: the approved result of the last step. Otherwise: every result of the current step.
-  const lastStep = asset.steps.at(-1);
-  const ids = approved ? (lastStep?.approvedJobId ? [lastStep.approvedJobId] : []) : (asset.steps[stepIndex]?.jobIds ?? []);
+  // Approved: the animated character, else the approved result of the last step. Otherwise: every
+  // result of the current step.
+  const approvedResult = asset.animatedJobId ?? asset.steps.at(-1)?.approvedJobId;
+  const ids = approved ? (approvedResult ? [approvedResult] : []) : (asset.steps[stepIndex]?.jobIds ?? []);
+  const rigId = approved ? rigToAnimate(asset) : null;
   const jobs = useJobs(ids, `${ids.join(",")}|${asset.status}`);
 
   async function send(name: string, method: "POST" | "PATCH", url: string, body?: unknown): Promise<boolean> {
@@ -913,6 +933,11 @@ function AssetReview({ gameId, asset, onChanged, canEditPrompt }: AssetReviewPro
   return (
     <div>
       {!approved && <div className="mb-2 text-xs font-medium text-ink-2">{stepLabel(asset, stepIndex)}</div>}
+      {rigId && !asset.animatedJobId && (
+        <div className="mb-2 text-xs font-medium text-ink-2">
+          Now animate this character: choose its motions, then press "Use for this asset".
+        </div>
+      )}
       <div className="flex flex-wrap gap-3">
         {jobs.map((job) => (
           <ResultTile
@@ -924,6 +949,12 @@ function AssetReview({ gameId, asset, onChanged, canEditPrompt }: AssetReviewPro
           />
         ))}
       </div>
+
+      {rigId && (
+        <a href={`#/animate/${rigId}`} className={`${btn(asset.animatedJobId ? "secondary" : "primary", "xs")} mt-3`}>
+          <PersonStanding size={14} strokeWidth={1.5} /> {asset.animatedJobId ? "Animate again" : "Animate"}
+        </a>
+      )}
 
       {!approved && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
