@@ -669,15 +669,20 @@ export async function renameJobHandler(req: Request, res: Response) {
     const job = await findAnyJob(id);
     if (!job) throw new HttpError(404, "There is no job with this id.");
     if (job.status !== "done" || !job.motion) throw new HttpError(400, "Only a finished motion can be renamed.");
-    const saved = await setJobTitle(id, title);
-    if (!saved) throw new HttpError(404, "There is no job with this id.");
-    // A job the backend is still following is saved again on each change. Keep the new name there too.
-    const live = liveJobs.get(id);
-    if (live) live.job.title = title;
-    res.json(saved);
+    res.json(await nameMotion(id, title));
   } catch (error) {
     sendError(res, error);
   }
+}
+
+// Save the name of a finished motion. Also used by the Branch canvas (FRG-138).
+export async function nameMotion(id: string, title: string): Promise<Job> {
+  const saved = await setJobTitle(id, title.slice(0, MAX_MOTION_TITLE));
+  if (!saved) throw new HttpError(404, "There is no job with this id.");
+  // A job the backend is still following is saved again on each change. Keep the new name there too.
+  const live = liveJobs.get(id);
+  if (live) live.job.title = saved.title;
+  return saved;
 }
 
 // One job, from memory (unfinished or just finished) or from MongoDB. null if there is none.

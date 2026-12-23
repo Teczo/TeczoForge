@@ -910,6 +910,38 @@ svg.lucide {
   margin-top: 10px;
 }
 
+/* An animation card in Branch (FRG-138) is narrow: the buttons go below the model, not over its legs.
+   The card has its own Download button. */
+.branch-animation .model-viewer {
+  display: flex;
+  flex-direction: column;
+}
+
+.branch-animation .model-viewer-canvas {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.branch-animation .model-viewer-bar {
+  position: static;
+}
+
+.branch-animation .model-viewer-bar a {
+  display: none;
+}
+
+/* The player gets its own line, and a shorter slider, so Play / Pause is not cut off. */
+.branch-animation .model-viewer-player {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.branch-animation .model-viewer-player input[type="range"] {
+  min-width: 30px;
+}
+
 .model-viewer-canvas {
   position: absolute;
   inset: 0;
