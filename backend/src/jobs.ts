@@ -8,12 +8,13 @@ import { ensureStartImages, inputFilesFor } from "./inputs.js";
 import { fitVoice } from "./audioFit.js";
 import type { Workflow } from "./presets.js";
 import { downloadOutput, getFinishedOutput, getQueue, interruptJob, queueWorkflow, removeFromQueue } from "./comfyui.js";
-import { findActiveJobs, findJob, knownUnsortedProjectId, listJobs, markChainRoot, moveJobToProject, safeMessage, saveJob } from "./db.js";
+import { findActiveJobs, findJob, knownUnsortedProjectId, listJobs, markChainRoot, moveJobToProject, safeMessage, saveJob, setJobTitle } from "./db.js";
 import type { Job, JobStatus } from "./db.js";
 import { forgetSteps, getSteps } from "./progress.js";
 import { pickOutputFile } from "./outputKinds.js";
 import { checkRig } from "./rig.js";
 import type { RigInfo } from "./rig.js";
+import { checkMotion, NO_PERSON } from "./motion.js";
 import { gpuTemperature, onGpuTemperature } from "./gpuTemp.js";
 import { checkTargetProjectId, projectForNewItem } from "./projects.js";
 
@@ -219,8 +220,10 @@ export function followedJob(id: string): { job: Job; progress: Progress | null }
 async function collectResult(live: LiveJob) {
   const { job } = live;
   live.finishing = true;
+  let presetType: string | undefined;
   try {
     const { preset } = await loadPreset(job.presetId);
+    presetType = preset.type;
     const files = await getFinishedOutput(job.promptId!, preset.output.node);
     if (!files) {
       await finish(live, "failed", {
@@ -242,6 +245,8 @@ async function collectResult(live: LiveJob) {
     // saved. A model that is not a person fails here, with a message that says what to change.
     let rig: RigInfo | undefined;
     if (preset.type === "rig") ({ data, rig } = checkRig(data));
+    // A motion (FRG-133): check that a person was found, and keep its length.
+    const motion = preset.type === "motion" ? checkMotion(data) : undefined;
     const fileName = `${job.presetId}-${Date.now()}-${randomBytes(3).toString("hex")}${path.extname(file.filename)}`;
     await mkdir(OUTPUTS_DIR, { recursive: true });
     await writeFile(path.join(OUTPUTS_DIR, fileName), data);
@@ -250,6 +255,7 @@ async function collectResult(live: LiveJob) {
       imageUrl: `/api/outputs/${fileName}`,
       outputKind: kind,
       ...(rig ? { rig } : {}),
+      ...(motion ? { motion } : {}),
     });
   } catch (error) {
     // 503: ComfyUI did not answer (see callComfyUI). Try again at the next check.
@@ -257,7 +263,11 @@ async function collectResult(live: LiveJob) {
       live.finishing = false;
       return;
     }
-    await finish(live, "failed", { error: errorMessage(error) });
+    // A motion (FRG-133): when SAM 3D Body finds no person, ComfyUI stops with "no valid tracks".
+    // Say what to change instead.
+    const message = errorMessage(error);
+    const noPerson = presetType === "motion" && /no valid tracks/i.test(message);
+    await finish(live, "failed", { error: noPerson ? NO_PERSON : message });
   }
 }
 
@@ -637,6 +647,33 @@ export async function moveJobHandler(req: Request, res: Response) {
     const live = liveJobs.get(id);
     if (live) live.job.projectId = projectId;
     res.json(job);
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+// PATCH /api/jobs/<id>/title
+// Body: { "title": "Walk" }. Give a finished motion a name (FRG-133). 1 to 60 characters. Everyone on
+// the team can rename any motion. Only motions: on another job a title would make it a board card.
+// Answer: the job.
+const MAX_MOTION_TITLE = 60;
+export async function renameJobHandler(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    if (!JOB_ID_PATTERN.test(id)) throw new HttpError(400, "This is not a job id.");
+    const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+    if (title.length < 1 || title.length > MAX_MOTION_TITLE) {
+      throw new HttpError(400, `The name must be 1 to ${MAX_MOTION_TITLE} characters.`);
+    }
+    const job = await findAnyJob(id);
+    if (!job) throw new HttpError(404, "There is no job with this id.");
+    if (job.status !== "done" || !job.motion) throw new HttpError(400, "Only a finished motion can be renamed.");
+    const saved = await setJobTitle(id, title);
+    if (!saved) throw new HttpError(404, "There is no job with this id.");
+    // A job the backend is still following is saved again on each change. Keep the new name there too.
+    const live = liveJobs.get(id);
+    if (live) live.job.title = title;
+    res.json(saved);
   } catch (error) {
     sendError(res, error);
   }

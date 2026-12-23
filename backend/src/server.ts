@@ -6,6 +6,7 @@ import {
   getJobHandler,
   listJobsHandler,
   moveJobHandler,
+  renameJobHandler,
   OUTPUTS_DIR,
   recoverJobs,
   startJobChecker,
@@ -181,6 +182,7 @@ app.post("/api/jobs/:id/join", joinHandler);
 app.post("/api/chains", express.json(), createChainHandler);
 // Move one job to another project (FRG-43).
 app.patch("/api/jobs/:id/project", express.json(), moveJobHandler);
+app.patch("/api/jobs/:id/title", express.json(), renameJobHandler); // Name a motion (FRG-133).
 
 // The board (see drafts.ts): cards are saved jobs that have not run yet ("drafts").
 app.get("/api/board", boardHandler);
