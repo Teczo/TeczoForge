@@ -213,6 +213,10 @@ Fill this in when the ticket that creates each part is done.
   (all done documents) or `npm run translate-table-check -- <document id>`. It reads the files only
   (no model, no GPU) and prints yes/no answers, never document text. "not asked" means the document was
   translated before FRG-111: press "Try again" on it first.
+- Check that putting a motion on a character still matches the test script (FRG-134): `cd backend`, then
+  `npm run retarget-test`. It uses `riglow_00001.glb` and `motion_00001.glb` from ComfyUI's `output\3d\`
+  folder and compares joint positions with `docs/pending-presets/video-to-motion/reference.json`. It prints
+  OK or FAIL for each joint and frame (each must be within 0.005). No GPU, no ComfyUI, nothing is saved.
 - Tests: (not set yet)
 - Lint: (not set yet)
 

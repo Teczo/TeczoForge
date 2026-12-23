@@ -47,6 +47,9 @@ export type Job = {
   sourceJobId?: string; // "Send to": the job whose result is this job's start image (FRG-26).
   // A rigged 3D model (FRG-131): how many bones, and whether the finger names were put right.
   rig?: { bones: number; fingersRenamed: boolean };
+  // An animated character (FRG-134): the rigged character and the motions, one clip each.
+  // Not sourceJobIds: that field means "joined clips".
+  animation?: { rigJobId: string; clips: { motionJobId: string; name: string }[] };
   // A motion from a video (FRG-133): its length, frames per second and number of frames.
   motion?: { seconds: number; fps: number; frames: number };
   // Make the voice fit the video (FRG-85): only on jobs of a preset with "audioFit".
