@@ -725,6 +725,7 @@ function queryValue(value: unknown): string | undefined {
 //   ?status=done        only finished jobs with a result (for the gallery)
 //   ?mine=1             only jobs I started
 //   ?projectId=<id>     only jobs in this project (FRG-40)
+//   ?motion=1           only motions from a video, for the Animate page (FRG-135). Not with status=active.
 // Answer: { "jobs": [...] }
 export async function listJobsHandler(req: Request, res: Response) {
   const limitText = queryValue(req.query.limit);
@@ -769,7 +770,8 @@ export async function listJobsHandler(req: Request, res: Response) {
   }
 
   try {
-    res.json({ jobs: await listJobs({ limit, before, status: status === "done" ? "done" : null, createdBy, projectId }) });
+    const motionsOnly = queryValue(req.query.motion) === "1";
+    res.json({ jobs: await listJobs({ limit, before, status: status === "done" ? "done" : null, createdBy, projectId, motionsOnly }) });
   } catch (error) {
     sendError(res, error);
   }

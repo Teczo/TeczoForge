@@ -13,10 +13,12 @@ import GamesPage from "./GamesPage";
 import PacksPage from "./PacksPage";
 import TranslatePage from "./TranslatePage";
 import BranchPage from "./BranchPage";
+import AnimatePage from "./AnimatePage";
 
 // Which page to show comes from the address: #/generate, #/board, #/projects,
 // #/branch (or #/branch/<canvas id> to open one canvas, FRG-122),
 // #/games (or #/games/<game id> to open one game, FRG-67), #/packs (or #/packs/<pack id>, FRG-78), #/translate (FRG-92),
+// #/animate/<job id of a rigged character> (FRG-135),
 // #/gallery (or #/gallery/<job id> to open one job), or the Chat page, which is the home page:
 // #/, #/chat, or #/chat/<conversation id> (FRG-46).
 // Using the # part means a refresh or bookmark keeps the same page.
@@ -29,6 +31,7 @@ function currentPage(): Page {
   if (hash === "#/packs" || hash.startsWith("#/packs/")) return "packs";
   if (hash === "#/translate") return "translate";
   if (hash === "#/branch" || hash.startsWith("#/branch/")) return "branch";
+  if (hash.startsWith("#/animate/")) return "animate";
   if (hash === "#/gallery" || hash.startsWith("#/gallery/")) return "gallery";
   return "chat";
 }
@@ -51,6 +54,11 @@ function gameId(): string | null {
 // The pack id in #/packs/<pack id>, or null (FRG-78).
 function packId(): string | null {
   return window.location.hash.match(/^#\/packs\/(.+)$/)?.[1] ?? null;
+}
+
+// The job id of the rigged character in #/animate/<job id>, or null (FRG-135).
+function animateJobId(): string | null {
+  return window.location.hash.match(/^#\/animate\/(.+)$/)?.[1] ?? null;
 }
 
 // The job id in #/gallery/<job id>, or null.
@@ -101,6 +109,7 @@ export default function App() {
   const [openGameId, setOpenGameId] = useState(gameId);
   const [openPackId, setOpenPackId] = useState(packId);
   const [openCanvasId, setOpenCanvasId] = useState(branchCanvasId);
+  const [animateId, setAnimateId] = useState(animateJobId);
   // The projects for the picker, and the current one (FRG-41). project is undefined while loading,
   // and null if the projects could not be loaded (MongoDB offline): then pages work without a project.
   const [projects, setProjects] = useState<Project[]>([]);
@@ -151,6 +160,7 @@ export default function App() {
       setOpenGameId(gameId());
       setOpenPackId(packId());
       setOpenCanvasId(branchCanvasId());
+      setAnimateId(animateJobId());
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -310,6 +320,9 @@ export default function App() {
         <PacksPage packId={openPackId} />
       ) : page === "branch" ? (
         <BranchPage project={project} canvasId={openCanvasId} />
+      ) : page === "animate" ? (
+        // The key: another character starts with an empty page.
+        <AnimatePage key={animateId} rigJobId={animateId ?? ""} />
       ) : page === "translate" ? (
         <TranslatePage />
       ) : page === "projects" ? (
