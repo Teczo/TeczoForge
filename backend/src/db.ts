@@ -218,6 +218,9 @@ export type GameAsset = {
   needs: string[];
   status: GameAssetStatus;
   steps: GameAssetStep[]; // Empty for external assets.
+  // The animated character chosen with "Use for this asset" (FRG-137). Only for a model with the need
+  // "animation" and a rig step. The export then uses this file, not the result of the last step.
+  animatedJobId?: string;
   removed: boolean;
 };
 

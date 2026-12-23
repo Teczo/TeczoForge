@@ -4,11 +4,11 @@ import type { GameAssetStep } from "./db.js";
 import { needPresets } from "./gameFile.js";
 import { loadPreset } from "./presets.js";
 
-// Add the need steps (FRG-96) to games imported before them.
+// Add the need steps (FRG-96) and the rig step (FRG-137) to games imported before them.
 //   cd backend
 //   npm run games-add-steps
-// For every picture asset, the steps it should have now are: its picture, then one step per need
-// whose preset is installed (gameFile.ts, needPresets). A missing step is added only to assets that
+// The steps an asset should have now are: its own steps (a picture, or a picture and a 3D model), then
+// the steps for its needs whose preset is installed (gameFile.ts, needPresets). A missing step is added only to assets that
 // are still "planned" (nothing made yet). Assets that are already started or approved are listed
 // and not changed. Every change is printed. Running it again changes nothing.
 
@@ -34,8 +34,7 @@ async function main() {
     const list = await assets.find({ gameId: game.id, removed: false, source: "forge" }, { projection: { _id: 0 } }).sort({ order: 1 }).toArray();
 
     for (const asset of list) {
-      const first = asset.steps[0];
-      if (!first) continue;
+      if (asset.steps.length === 0) continue;
       const wanted = needPresets(asset.type, asset.needs);
       const have = new Set(asset.steps.map((step) => step.presetId));
       const missing = wanted.filter((presetId) => !have.has(presetId));
@@ -49,10 +48,11 @@ async function main() {
         continue;
       }
 
-      // The picture first, then the need steps in their order. Steps already there are kept as they are.
-      const old = asset.steps.slice(1);
+      // Its own steps first, then the need steps in their order. Steps already there are kept as they are.
+      const ownSteps = asset.type === "model" ? 2 : 1;
+      const old = asset.steps.slice(ownSteps);
       const steps: GameAssetStep[] = [
-        first,
+        ...asset.steps.slice(0, ownSteps),
         ...wanted.map((presetId) => old.find((step) => step.presetId === presetId) ?? { presetId, jobIds: [], approvedJobId: null }),
         ...old.filter((step) => !wanted.includes(step.presetId)),
       ];
