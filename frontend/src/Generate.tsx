@@ -10,6 +10,7 @@ import { Box, ChevronDown, ChevronUp, Download, Film, Folder, Image, Layers, Max
 import TimeTest from "./TimeTest";
 import VoicePicker from "./VoicePicker";
 import OutputPicker from "./OutputPicker";
+import FbxButton from "./FbxButton";
 import { Badge } from "./ui";
 
 // How often to ask the backend where the job is.
@@ -831,6 +832,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
                 <PersonStanding size={18} /> Animate
               </a>
             )}
+            {shown?.jobId && shown.rigged && <FbxButton jobId={shown.jobId} look="button" iconSize={18} />}
             {shown?.jobId && (shown.kind === "image" || shown.kind === "3d") && (
               <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind={shown.kind} />
             )}

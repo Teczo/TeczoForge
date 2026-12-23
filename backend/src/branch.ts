@@ -613,7 +613,7 @@ export async function addNodeHandler(req: Request, res: Response) {
 // ---- Media nodes (FRG-124) ----
 
 // What the page gets about the job of a media node.
-export type NodeJob = { status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
+export type NodeJob = { jobId: string; status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
 
 // The nodes as the page gets them. Older nodes get kind "text" and media null. Media nodes also get
 // `job`: its status, progress, and the finished file. All jobs are read in one database call; a job the
@@ -637,6 +637,7 @@ export async function withJobInfo(nodes: BranchNode[]): Promise<(BranchNode & { 
     const job = followed?.job ?? byId.get(id);
     if (!job) return null;
     return {
+      jobId: id,
       status: job.status,
       progress: followed?.progress ?? null,
       outputUrl: job.status === "done" ? job.imageUrl : null,
