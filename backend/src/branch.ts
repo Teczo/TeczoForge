@@ -10,6 +10,8 @@ import type { Progress } from "./jobs.js";
 import type { OutputKind } from "./outputKinds.js";
 import { copyOutputToInputs } from "./upload.js";
 import { checkProjectId } from "./projects.js";
+import { animationState, STEPS } from "./animationSteps.js";
+import type { AnimationInfo } from "./animationSteps.js";
 import { CLAUDE_MODEL, claudeClient as client, claudeErrorMessage, fallbackOptions, NOT_SET_UP_MESSAGE, safeLogText } from "./claudeClient.js";
 import { LOCAL_IDLE_MINUTES, LOCAL_LABEL, localChatProblem, localErrorMessage, localHistory, streamLocalReply } from "./localChatClient.js";
 import type { LocalMessage } from "./localChatClient.js";
@@ -33,7 +35,7 @@ const DEFAULT_TITLE = "New canvas";
 const MAX_TITLE_LENGTH = 80;
 const LIST_LIMIT = 100;
 // The most nodes on one canvas. Keeps one canvas small enough to load at once.
-const MAX_NODES = 500;
+export const MAX_NODES = 500;
 // Positions are kept inside this square, so a broken number can never push a node far away.
 const MAX_POSITION = 1_000_000;
 // Qwen: the most messages of the path to look at. The path is cut further if it does not fit.
@@ -61,6 +63,9 @@ function systemPrompt(withSpeech: boolean): string {
     "Under a finished picture on the canvas, the user has buttons to change the picture, make a video from it, " +
       "make a 3D model from it, or remove its background. When the user asks for one of these, tell them to use " +
       "that button under the picture. Do not say that it cannot be done.",
+    // FRG-138: a finished 3D model has an Animate button.
+    "Under a finished 3D model of a person on the canvas, the user has an Animate button to make the model move " +
+      "(walk, dance, wave, ...). When the user asks for a movement, tell them to use that button under the 3D model.",
   ].join("\n\n");
 }
 
@@ -100,7 +105,7 @@ const LEFT_OUT_NOTE = "The oldest questions on this path were left out, because 
 
 // ---- Small helpers, the same as in chat.ts ----
 
-function sendError(res: Response, error: unknown) {
+export function sendError(res: Response, error: unknown) {
   if (error instanceof HttpError) {
     res.status(error.status).json({ error: error.message });
     return;
@@ -120,10 +125,10 @@ async function withCollection<T, C>(open: () => Promise<C>, work: (collection: C
   }
 }
 
-const withCanvases = <T>(work: (c: Collection<BranchCanvas>) => Promise<T>) => withCollection(getBranchCanvasesCollection, work);
-const withNodes = <T>(work: (c: Collection<BranchNode>) => Promise<T>) => withCollection(getBranchNodesCollection, work);
+export const withCanvases = <T>(work: (c: Collection<BranchCanvas>) => Promise<T>) => withCollection(getBranchCanvasesCollection, work);
+export const withNodes = <T>(work: (c: Collection<BranchNode>) => Promise<T>) => withCollection(getBranchNodesCollection, work);
 
-function checkId(value: unknown, what: string): string {
+export function checkId(value: unknown, what: string): string {
   const id = String(value);
   if (!ID_PATTERN.test(id)) throw new HttpError(400, `This is not a ${what} id.`);
   return id;
@@ -140,15 +145,15 @@ function checkModel(value: unknown): Model {
   throw new HttpError(400, 'model must be "qwen" or "claude".');
 }
 
-function checkPosition(value: unknown, name: string): number {
+export function checkPosition(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_POSITION) {
     throw new HttpError(400, `${name} must be a number between -${MAX_POSITION} and ${MAX_POSITION}.`);
   }
   return Math.round(value);
 }
 
-const CANVAS_NOT_FOUND = () => new HttpError(404, "There is no canvas with this id.");
-const NODE_NOT_FOUND = () => new HttpError(404, "There is no node with this id.");
+export const CANVAS_NOT_FOUND = () => new HttpError(404, "There is no canvas with this id.");
+export const NODE_NOT_FOUND = () => new HttpError(404, "There is no node with this id.");
 
 function labelOf(model: Model): string {
   return model === "qwen" ? LOCAL_LABEL : CLAUDE_MODEL;
@@ -353,6 +358,11 @@ function pathMessages(path: BranchNode[], prompt: string): { role: "user" | "ass
     if (node.kind === "media") {
       messages.push({ role: "user", text: `Make it with ${node.modelLabel}: ${node.prompt.trim() || "(no prompt)"}` });
       messages.push({ role: "assistant", text: `(It was made with ${node.modelLabel}.)` });
+      continue;
+    }
+    if (node.kind === "animation") {
+      messages.push({ role: "user", text: `Animate the 3D model: ${node.prompt.trim()}` });
+      messages.push({ role: "assistant", text: "(An animation of the 3D model was made.)" });
       continue;
     }
     messages.push({ role: "user", text: node.prompt });
@@ -603,13 +613,17 @@ export async function addNodeHandler(req: Request, res: Response) {
 // ---- Media nodes (FRG-124) ----
 
 // What the page gets about the job of a media node.
-type NodeJob = { status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
+export type NodeJob = { status: JobStatus; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
 
 // The nodes as the page gets them. Older nodes get kind "text" and media null. Media nodes also get
 // `job`: its status, progress, and the finished file. All jobs are read in one database call; a job the
 // backend follows now is taken from memory, because that copy is the newest. null: the job is gone.
-async function withJobInfo(nodes: BranchNode[]): Promise<(BranchNode & { job?: NodeJob | null })[]> {
-  const ids = nodes.flatMap((node) => (node.kind === "media" && node.jobId ? [node.jobId] : []));
+// Animation nodes (FRG-138) get `animationInfo`: where they are, and the job of each step.
+export async function withJobInfo(nodes: BranchNode[]): Promise<(BranchNode & { job?: NodeJob | null; animationInfo?: AnimationInfo })[]> {
+  const ids = nodes.flatMap((node) => {
+    if (node.kind === "animation") return Object.values(node.animation?.jobs ?? {});
+    return node.kind === "media" && node.jobId ? [node.jobId] : [];
+  });
   let saved: Job[];
   try {
     saved = await findJobsByIds(ids);
@@ -618,23 +632,45 @@ async function withJobInfo(nodes: BranchNode[]): Promise<(BranchNode & { job?: N
     throw new HttpError(503, OFFLINE_MESSAGE);
   }
   const byId = new Map(saved.map((job) => [job.id, job]));
+  const infoOf = (id: string): NodeJob | null => {
+    const followed = followedJob(id);
+    const job = followed?.job ?? byId.get(id);
+    if (!job) return null;
+    return {
+      status: job.status,
+      progress: followed?.progress ?? null,
+      outputUrl: job.status === "done" ? job.imageUrl : null,
+      outputKind: job.status === "done" ? (job.outputKind ?? null) : null,
+      error: job.error,
+    };
+  };
   return nodes.map((node) => {
     const base = { ...node, kind: node.kind ?? "text", media: node.media ?? null };
+    if (node.kind === "animation" && node.animation) {
+      const steps: AnimationInfo["steps"] = {};
+      for (const step of STEPS) {
+        const id = node.animation.jobs[step];
+        if (id) steps[step] = infoOf(id);
+      }
+      return { ...base, animationInfo: { ...animationState(node.animation, steps), steps } };
+    }
     if (base.kind !== "media" || !node.jobId) return base;
-    const followed = followedJob(node.jobId);
-    const job = followed?.job ?? byId.get(node.jobId);
-    if (!job) return { ...base, job: null };
-    return {
-      ...base,
-      job: {
-        status: job.status,
-        progress: followed?.progress ?? null,
-        outputUrl: job.status === "done" ? job.imageUrl : null,
-        outputKind: job.status === "done" ? (job.outputKind ?? null) : null,
-        error: job.error,
-      },
-    };
+    return { ...base, job: infoOf(node.jobId) };
   });
+}
+
+// The GPU: Qwen and a ComfyUI job are never on the GPU together. If Branch holds Qwen, let go of it
+// and wait until llama-server has stopped. If Chat or Translate holds it, ComfyUI refuses the job
+// afterwards with its own message. Also used by animations (branchAnimate.ts).
+export async function freeGpuForJob(): Promise<void> {
+  if (localAnswers > 0) throw new HttpError(409, QWEN_WRITING_MESSAGE);
+  if (!localModelUsers().includes("branch")) return;
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  await releaseLocalModel("branch");
+  console.log("Branch: let go of the local model, so a generation can use the GPU.");
 }
 
 // POST /api/branch/nodes/<id>/generate  Body: { "presetId": "text-to-image-basic", "inputs": { "prompt": "..." }, "x": 0, "y": 0 }
@@ -677,18 +713,8 @@ export async function generateHandler(req: Request, res: Response) {
       }
     }
 
-    // The GPU: Qwen and a ComfyUI job are never on the GPU together. If Branch holds Qwen, let go of it
-    // first and wait until llama-server has stopped. Checked again here: an answer may have started meanwhile.
-    // If Chat or Translate holds it, ComfyUI refuses the job below with today's message.
-    if (localAnswers > 0) throw new HttpError(409, QWEN_WRITING_MESSAGE);
-    if (localModelUsers().includes("branch")) {
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-        idleTimer = null;
-      }
-      await releaseLocalModel("branch");
-      console.log("Branch: let go of the local model, so a generation can use the GPU.");
-    }
+    // Checks again if Qwen is writing: an answer may have started meanwhile.
+    await freeGpuForJob();
 
     // The job, the same way as POST /api/jobs.
     const made = await newJob({ presetId, inputs: values, sourceJobId, projectId: canvas.projectId, createdBy: userId });

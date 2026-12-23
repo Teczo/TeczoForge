@@ -68,55 +68,62 @@ function checkBody(body: unknown): { rigJobId: unknown; clips: Clip[]; standStra
 // Answer at once: { jobId }. Follow the job with GET /api/jobs/<id>.
 export async function animateHandler(req: Request, res: Response) {
   try {
-    const { rigJobId, clips, standStraight } = checkBody(req.body);
-    // Check the files before the job is made, so a wrong choice gives a message at once.
-    const rig = await finishedModel(rigJobId, "The character");
-    try {
-      prepareRig(rig.glb); // A model that is not rigged as a person is refused here.
-    } catch {
-      throw new HttpError(400, 'This 3D model has no skeleton of a person. Rig it first with "Rig this model".');
-    }
-    const motions = [];
-    for (const clip of clips) {
-      const motion = await finishedModel(clip.motionJobId, `The motion "${clip.name}"`);
-      const hasPerson = (motion.glb.json.nodes ?? []).some((node) => node.name === "bone_001");
-      if (!motion.glb.json.animations?.length || !hasPerson) throw new HttpError(400, `"${clip.name}": ${NO_PERSON_MOTION}`);
-      motions.push(motion.glb);
-    }
-    // The result goes into the character's project (see projectForNewItem).
-    const project = await jobProjectId(undefined, rig.job.id);
-    if (animating) throw new HttpError(409, "Another animation is being made. Wait until it is done, then try again.");
-    animating = true;
-
-    let live: LiveJob;
-    try {
-      live = follow({
-        id: crypto.randomUUID(),
-        presetId: null,
-        inputs: { prompt: `Animated: ${clips.map((clip) => clip.name).join(", ")}` },
-        status: "running",
-        promptId: null,
-        outputFile: null,
-        imageUrl: null,
-        error: null,
-        durationMs: 0,
-        createdAt: new Date(),
-        createdBy: res.locals.username ?? null, // Set by requireLogin in auth.ts.
-        projectId: project,
-        sourceJobId: rig.job.id, // The character: the project and "Used in" work as for "Send to".
-        animation: { rigJobId: rig.job.id, clips },
-      });
-      live.finishing = true; // The page shows "saving" while it works.
-      await save(live);
-    } catch (error) {
-      animating = false;
-      throw error;
-    }
+    const live = await startAnimate(req.body, res.locals.username ?? null); // Set by requireLogin in auth.ts.
     res.json({ jobId: live.job.id, warning: live.warning });
-    animateInto(live, rig.glb, motions, clips, standStraight).catch((error) => console.error("Animate failed:", error));
   } catch (error) {
     sendError(res, error);
   }
+}
+
+// Check everything, save the job and start it. Does not wait until it is done. Throws an HttpError
+// (and saves nothing) if something is not right. Also used by the Branch canvas (FRG-138).
+export async function startAnimate(body: unknown, createdBy: string | null): Promise<LiveJob> {
+  const { rigJobId, clips, standStraight } = checkBody(body);
+  // Check the files before the job is made, so a wrong choice gives a message at once.
+  const rig = await finishedModel(rigJobId, "The character");
+  try {
+    prepareRig(rig.glb); // A model that is not rigged as a person is refused here.
+  } catch {
+    throw new HttpError(400, 'This 3D model has no skeleton of a person. Rig it first with "Rig this model".');
+  }
+  const motions: Glb[] = [];
+  for (const clip of clips) {
+    const motion = await finishedModel(clip.motionJobId, `The motion "${clip.name}"`);
+    const hasPerson = (motion.glb.json.nodes ?? []).some((node) => node.name === "bone_001");
+    if (!motion.glb.json.animations?.length || !hasPerson) throw new HttpError(400, `"${clip.name}": ${NO_PERSON_MOTION}`);
+    motions.push(motion.glb);
+  }
+  // The result goes into the character's project (see projectForNewItem).
+  const project = await jobProjectId(undefined, rig.job.id);
+  if (animating) throw new HttpError(409, "Another animation is being made. Wait until it is done, then try again.");
+  animating = true;
+
+  let live: LiveJob;
+  try {
+    live = follow({
+      id: crypto.randomUUID(),
+      presetId: null,
+      inputs: { prompt: `Animated: ${clips.map((clip) => clip.name).join(", ")}` },
+      status: "running",
+      promptId: null,
+      outputFile: null,
+      imageUrl: null,
+      error: null,
+      durationMs: 0,
+      createdAt: new Date(),
+      createdBy,
+      projectId: project,
+      sourceJobId: rig.job.id, // The character: the project and "Used in" work as for "Send to".
+      animation: { rigJobId: rig.job.id, clips },
+    });
+    live.finishing = true; // The page shows "saving" while it works.
+    await save(live);
+  } catch (error) {
+    animating = false;
+    throw error;
+  }
+  animateInto(live, rig.glb, motions, clips, standStraight).catch((error) => console.error("Animate failed:", error));
+  return live;
 }
 
 // Let other requests run between frames, so the backend keeps answering.

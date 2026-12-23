@@ -47,6 +47,7 @@ import {
   moveNodeHandler,
   updateCanvasHandler,
 } from "./branch.js";
+import { animateNodeHandler, animationActionHandler, getNodeHandler } from "./branchAnimate.js";
 import { AUDIO_TYPES, IMAGE_TYPES, MAX_UPLOAD_BYTES, uploadAudioHandler, uploadHandler, useOutputHandler } from "./upload.js";
 import { MAX_THUMBNAIL_BYTES, saveThumbnailHandler, THUMBNAILS_DIR } from "./thumbnails.js";
 import { checkSessionSecret, loginHandler, logoutHandler, meHandler, requireLogin } from "./auth.js";
@@ -300,6 +301,10 @@ app.delete("/api/branch/canvases/:id", deleteCanvasHandler);
 app.post("/api/branch/canvases/:id/nodes", express.json(), addNodeHandler);
 app.patch("/api/branch/nodes/:id", express.json(), moveNodeHandler);
 app.post("/api/branch/nodes/:id/generate", express.json(), generateHandler);
+// Animate a 3D model on the canvas (FRG-138, see branchAnimate.ts).
+app.get("/api/branch/nodes/:id", getNodeHandler);
+app.post("/api/branch/nodes/:id/animate", express.json(), animateNodeHandler);
+app.post("/api/branch/nodes/:id/animation", express.json(), animationActionHandler);
 
 // Serve finished files from data/outputs, each ending with its own content type (FRG-29).
 app.use(
