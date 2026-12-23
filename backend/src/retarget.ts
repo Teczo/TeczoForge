@@ -31,6 +31,8 @@ const FINGER_BASE: Record<"Left" | "Right", Record<string, number>> = {
   Right: { Pinky: 44, Ring: 48, Middle: 52, Index: 56, Thumb: 61 },
 };
 const FINGERS = ["Index", "Middle", "Ring", "Pinky"];
+// The finger bones may be missing: the rig step gives a robot, for example, a hand with only a thumb.
+const isFinger = (name: string) => /Hand(Index|Middle|Ring|Pinky|Thumb)\d$/.test(name);
 
 // The direction fix [D]: for these bones, the character's rest pose points another way than the
 // motion's (T-pose and A-pose). Each entry: the child bone of the character, and the motion bone
@@ -112,26 +114,39 @@ export async function retarget(rig: Glb, motion: Glb, options: RetargetOptions, 
   const tPos = (name: string) => positionOf(targetRest[m(name)]);
   const sPos = (number: number) => positionOf(restOf(b(number)));
 
+  // The bones to move: all of them, without the finger bones this character does not have.
+  // Another bone that is missing stops with the message in m().
+  const has = (name: string) => targetIndex.has(PREFIX + name);
+  const bones = Object.keys(MAP).filter((name) => has(name) || !isFinger(name));
+
   // The fix for each bone [A]: a turn applied in the character's rest pose.
   const fix = new Map<string, number[]>();
-  for (const name of Object.keys(MAP)) {
+  for (const name of bones) {
     const direction = DIRECTION[name];
-    fix.set(name, direction ? align(subtract(tPos(direction[0]), tPos(name)), subtract(sPos(direction[1]), sPos(MAP[name]))) : IDENTITY);
+    fix.set(name, direction && has(direction[0]) ? align(subtract(tPos(direction[0]), tPos(name)), subtract(sPos(direction[1]), sPos(MAP[name]))) : IDENTITY);
   }
   // The hands: the whole hand frame (along the middle finger, across from pinky to index).
+  // Without those fingers, the hand turns with its forearm.
   for (const [side, hand, middle, index, pinky] of [
     ["Left", 78, 88, 92, 80],
     ["Right", 42, 52, 56, 44],
   ] as const) {
-    const handFix = mul3(
-      frame(subtract(sPos(middle), sPos(hand)), subtract(sPos(index), sPos(pinky))),
-      transpose3(frame(subtract(tPos(`${side}HandMiddle1`), tPos(`${side}Hand`)), subtract(tPos(`${side}HandIndex1`), tPos(`${side}HandPinky1`)))),
-    );
+    const hasPalm = ["Middle1", "Index1", "Pinky1"].every((finger) => has(`${side}Hand${finger}`));
+    const handFix = hasPalm
+      ? mul3(
+          frame(subtract(sPos(middle), sPos(hand)), subtract(sPos(index), sPos(pinky))),
+          transpose3(frame(subtract(tPos(`${side}HandMiddle1`), tPos(`${side}Hand`)), subtract(tPos(`${side}HandIndex1`), tPos(`${side}HandPinky1`)))),
+        )
+      : fix.get(`${side}ForeArm`)!;
     fix.set(`${side}Hand`, handFix);
     for (const finger of [...FINGERS, "Thumb"]) {
       for (const part of [1, 2]) {
         const name = `${side}Hand${finger}${part}`;
         const [childName, childNumber] = DIRECTION[name];
+        if (!has(name) || !has(childName)) {
+          fix.set(name, handFix);
+          continue;
+        }
         const turned = mulVec(handFix, subtract(tPos(childName), tPos(name)));
         fix.set(name, mul3(align(turned, subtract(sPos(childNumber), sPos(MAP[name]))), handFix));
       }
@@ -161,7 +176,7 @@ export async function retarget(rig: Glb, motion: Glb, options: RetargetOptions, 
   };
   visit(hips);
   const nameOf = new Map<number, string>();
-  for (const name of Object.keys(MAP)) nameOf.set(m(name), name);
+  for (const name of bones) nameOf.set(m(name), name);
 
   const feet = ["LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"].map(m);
   const footRestHeight = new Map(feet.map((foot) => [foot, targetRest[foot][13]] as const)); // [off]
