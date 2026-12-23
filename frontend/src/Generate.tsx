@@ -6,7 +6,7 @@ import SendToMenu, { ExtendButton } from "./SendToMenu";
 import PresetBadges, { confirmResearchOnly, formatSeconds } from "./PresetBadges";
 import { askConfirm } from "./dialogs";
 import type { Project } from "./App";
-import { Box, ChevronDown, ChevronUp, Download, Film, Folder, Image, Layers, Maximize, Monitor, Music, Paperclip, Pencil, Scaling, Settings, Shuffle, Sparkles, Tag, Upload, UserRound, Video } from "lucide-react";
+import { Box, ChevronDown, ChevronUp, Download, Film, Folder, Image, Layers, Maximize, Monitor, Music, Paperclip, Pencil, PersonStanding, Scaling, Settings, Shuffle, Sparkles, Tag, Upload, UserRound, Video } from "lucide-react";
 import TimeTest from "./TimeTest";
 import VoicePicker from "./VoicePicker";
 import OutputPicker from "./OutputPicker";
@@ -826,6 +826,11 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
           {shown?.rigged && <Badge tone="special">Rigged</Badge>}
           {shown?.motionSeconds !== undefined && <Badge tone="info">Motion {shown.motionSeconds.toFixed(1)} s</Badge>}
           <div className="right">
+            {shown?.jobId && shown.rigged && (
+              <a className="button" href={`#/animate/${shown.jobId}`}>
+                <PersonStanding size={18} /> Animate
+              </a>
+            )}
             {shown?.jobId && (shown.kind === "image" || shown.kind === "3d") && (
               <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind={shown.kind} />
             )}

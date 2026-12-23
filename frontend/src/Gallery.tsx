@@ -9,7 +9,7 @@ import { MoveToProject } from "./ProjectDialogs";
 import Media, { outputKind, useAvatarCheck } from "./Media";
 import SendToMenu, { ExtendButton } from "./SendToMenu";
 import ChainView from "./ChainView";
-import { ArrowLeft, ArrowRight, Download, Folder, MessageSquare, Play, Repeat, Volume2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Download, Folder, MessageSquare, PersonStanding, Play, Repeat, Volume2 } from "lucide-react";
 
 // How many results the gallery shows: the newest ones.
 const GALLERY_LIMIT = 100;
@@ -499,6 +499,11 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
               <button className="button primary" onClick={onUseAgain}>
                 <Repeat size={18} /> Use again
               </button>
+            )}
+            {job.rig && job.id && (
+              <a className="button" href={`#/animate/${job.id}`}>
+                <PersonStanding size={18} /> Animate
+              </a>
             )}
             {(outputKind(job) === "image" || outputKind(job) === "3d") && job.id && (
               <SendToMenu jobId={job.id} onOpenInGenerate={onSendToGenerate} kind={outputKind(job) === "3d" ? "3d" : "image"} />

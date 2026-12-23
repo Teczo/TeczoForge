@@ -16,7 +16,7 @@ import { btn, ICON, ICON_BUTTON } from "./ui";
 export type Status = "checking" | "online" | "offline" | "unknown";
 
 // The pages, by the name in the address (see currentPage() in App.tsx).
-export type Page = "chat" | "branch" | "generate" | "gallery" | "board" | "projects" | "games" | "packs" | "translate";
+export type Page = "chat" | "branch" | "generate" | "gallery" | "board" | "projects" | "games" | "packs" | "translate" | "animate";
 
 // The page links in the sidebar. Chat is the home page: it is also opened with "New chat" or a recent chat.
 export const NAV_ITEMS = [
@@ -76,7 +76,8 @@ export default function AppShell(props: AppShellProps) {
     }
   }
 
-  const title = NAV_ITEMS.find((item) => item.page === props.page)?.label ?? "";
+  // The Animate page (FRG-135) has no link in the sidebar: it opens from a rigged character.
+  const title = props.page === "animate" ? "Animate" : (NAV_ITEMS.find((item) => item.page === props.page)?.label ?? "");
 
   return (
     <div className="flex min-h-screen bg-page text-sm text-ink">
