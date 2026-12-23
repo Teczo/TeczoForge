@@ -50,6 +50,8 @@ export type Job = {
   // An animated character (FRG-134): the rigged character and the motions, one clip each.
   // Not sourceJobIds: that field means "joined clips".
   animation?: { rigJobId: string; clips: { motionJobId: string; name: string }[] };
+  // A motion from a video (FRG-133): its length, frames per second and number of frames.
+  motion?: { seconds: number; fps: number; frames: number };
   // Make the voice fit the video (FRG-85): only on jobs of a preset with "audioFit".
   audioOriginal?: string; // The voice the user picked, in data/inputs. job.inputs has this name too.
   audioUsed?: string; // The fitted WAV in data/inputs that ComfyUI got.
@@ -740,6 +742,18 @@ export async function moveJobToProject(id: string, projectId: string): Promise<J
   } catch (error) {
     console.warn(`Warning: could not move the job. ${safeMessage(error)}`);
     throw new HttpError(503, "This job cannot be moved because MongoDB cannot be reached.");
+  }
+}
+
+// Give a finished job a name (FRG-133, a motion). Returns the changed job, or null if there is none.
+export async function setJobTitle(id: string, title: string): Promise<Job | null> {
+  try {
+    const jobs = await getJobsCollection();
+    const job = await jobs.findOneAndUpdate({ id }, { $set: { title } }, { returnDocument: "after", projection: { _id: 0 } });
+    return job && withOutputKind(job);
+  } catch (error) {
+    console.warn(`Warning: could not rename the job. ${safeMessage(error)}`);
+    throw new HttpError(503, "This job cannot be renamed because MongoDB cannot be reached.");
   }
 }
 

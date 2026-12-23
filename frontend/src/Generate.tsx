@@ -40,6 +40,7 @@ type JobAnswer = {
   warning?: string;
   audioUsed?: string; // An avatar video has sound (FRG-87).
   rig?: { bones: number; fingersRenamed: boolean }; // A rigged 3D model (FRG-131).
+  motion?: { seconds: number; fps: number; frames: number }; // A motion from a video (FRG-133).
 };
 
 // One preset from GET /api/presets (see backend/src/presets.ts).
@@ -179,8 +180,8 @@ const CATEGORIES: Category[] = [
   { id: "image-to-video", label: "Image to Video", Icon: Film, matches: (p) => p.type === "video" && hasImageInput(p) },
   AVATAR,
   { id: "music", label: "Music", Icon: Music, matches: (p) => p.type === "audio" }, // FRG-30
-  // "rig": rig a 3D character (FRG-131).
-  { id: "3d", label: "3D", Icon: Box, matches: (p) => p.type === "3d" || p.type === "rig" },
+  // "rig": rig a 3D character (FRG-131). "motion": a 3D motion from a video (FRG-133).
+  { id: "3d", label: "3D", Icon: Box, matches: (p) => ["3d", "rig", "motion"].includes(p.type) },
   { id: "edit", label: "Edit / Inpaint", Icon: Pencil, matches: (p) => p.type === "edit" },
   { id: "upscale", label: "Upscale", Icon: Scaling, matches: (p) => p.type === "upscale" },
 ];
@@ -208,6 +209,7 @@ type Result = {
   presetId?: string | null;
   audioUsed?: string;
   rigged?: boolean; // A rigged 3D model (FRG-131).
+  motionSeconds?: number; // A motion's length (FRG-133).
 };
 
 // The result panel's title for each kind of result.
@@ -351,6 +353,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
             presetId: body.presetId,
             audioUsed: body.audioUsed,
             rigged: Boolean(body.rig),
+            motionSeconds: body.motion?.seconds,
           };
           setShown(result);
           stopFollowing();
@@ -821,6 +824,7 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
           )}
           <h2>{RESULT_TITLES[shownKind]}</h2>
           {shown?.rigged && <Badge tone="special">Rigged</Badge>}
+          {shown?.motionSeconds !== undefined && <Badge tone="info">Motion {shown.motionSeconds.toFixed(1)} s</Badge>}
           <div className="right">
             {shown?.jobId && (shown.kind === "image" || shown.kind === "3d") && (
               <SendToMenu jobId={shown.jobId} onOpenInGenerate={openFromSendTo} align="right" kind={shown.kind} />
@@ -874,13 +878,19 @@ export default function Generate({ startValues = null, onStartValuesUsed, projec
   );
 }
 
-// Tips shown under a preset, by preset type (FRG-131).
+// Tips shown under a preset, by preset type (FRG-131, FRG-133).
 const PRESET_TIPS: Record<string, string[]> = {
   rig: [
     "The character stands in a T-pose or A-pose.",
     "The arms are away from the body.",
     "The hands are empty.",
     "Make the 3D model with Detail set to Game character.",
+  ],
+  motion: [
+    "One person in the video.",
+    "The whole body stays in view.",
+    "The camera does not move.",
+    "The video starts with the person standing straight.",
   ],
 };
 

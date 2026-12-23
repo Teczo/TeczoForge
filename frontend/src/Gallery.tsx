@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Preset, StartValues } from "./Generate";
 import PresetBadges from "./PresetBadges";
-import { Badge } from "./ui";
+import { Badge, btn } from "./ui";
+import { askText } from "./dialogs";
 import type { Attachment } from "./Chat";
 import type { Project } from "./App";
 import { MoveToProject } from "./ProjectDialogs";
@@ -37,7 +38,14 @@ type Job = {
   sourceJobIds?: string[]; // "Join all": the clips joined into this video, in order (FRG-55).
   projectId?: string; // The project of the job (FRG-40).
   rig?: { bones: number; fingersRenamed: boolean }; // A rigged 3D model (FRG-131).
+  motion?: { seconds: number; fps: number; frames: number }; // A motion from a video (FRG-133).
+  title?: string; // A motion's name, for example "Walk" (FRG-133). Board cards have one too.
 };
+
+// The length of a motion, for example "5.0 s" (FRG-133).
+function motionLength(motion: { seconds: number }): string {
+  return `${motion.seconds.toFixed(1)} s`;
+}
 
 // A job made from this one with "Send to" (GET /api/jobs/<id>/used-in).
 type UsedIn = { id: string; presetId: string | null; status: string; title: string | null };
@@ -138,6 +146,12 @@ export default function Gallery({ onUseAgain, onUseInChat, openJobId = null, pro
     closeDetail();
   }
 
+  // A motion got a new name (FRG-133): show it in the grid and in the open job.
+  function handleRenamed(renamed: Job) {
+    setJobs((current) => current?.map((job) => (job.id === renamed.id ? { ...job, title: renamed.title } : job)) ?? null);
+    setSelected((current) => (current && current.id === renamed.id ? { ...current, title: renamed.title } : current));
+  }
+
   // Back to the grid. A job opened from a link also goes back to the plain #/gallery address.
   function closeDetail() {
     setSelected(null);
@@ -157,6 +171,7 @@ export default function Gallery({ onUseAgain, onUseInChat, openJobId = null, pro
         onSendToGenerate={onUseAgain}
         projects={projects}
         onMoved={handleMoved}
+        onRenamed={handleRenamed}
       />
     );
   } else if (jobs.length === 0) {
@@ -194,8 +209,13 @@ export default function Gallery({ onUseAgain, onUseInChat, openJobId = null, pro
                   Rigged
                 </Badge>
               )}
+              {job.motion && (
+                <Badge tone="info" className="absolute left-2.5 top-2.5">
+                  Motion {motionLength(job.motion)}
+                </Badge>
+              )}
               <span className="tile-info">
-                <span className="tile-prompt">{String(job.inputs.prompt ?? "")}</span>
+                <span className="tile-prompt">{job.motion && job.title ? job.title : String(job.inputs.prompt ?? "")}</span>
                 <span className="tile-by" style={{ display: "block" }}>
                   by {madeBy(job)}
                 </span>
@@ -224,8 +244,9 @@ type DetailProps = {
   onSendToGenerate: (values: StartValues) => void; // "Send to -> Open in Generate" (FRG-26).
   projects: Project[];
   onMoved: (job: Job, project: Project) => void; // "Move to project" worked (FRG-43).
+  onRenamed: (job: Job) => void; // A motion got a new name (FRG-133).
 };
-function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projects, onMoved }: DetailProps) {
+function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projects, onMoved, onRenamed }: DetailProps) {
   const { prompt, seed, width, height } = job.inputs;
   const [chatError, setChatError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
@@ -252,6 +273,34 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
       return "Could not reach the backend. Make sure it is running, then try again.";
     }
   }
+  // "Rename" on a motion (FRG-133): the name is saved as the job's title.
+  async function rename() {
+    await askText({
+      title: "Rename motion",
+      label: "Name",
+      value: job.title ?? "",
+      placeholder: "For example Walk",
+      maxLength: 60,
+      onSubmit: async (value) => {
+        if (value.trim() === "") return "Write a name.";
+        try {
+          const response = await fetch(`/api/jobs/${job.id}/title`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: value.trim() }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!body) return "Could not reach the backend. Make sure it is running, then try again.";
+          if (!response.ok) return body.error ?? "Could not rename this motion.";
+          onRenamed(body);
+          return null;
+        } catch {
+          return "Could not reach the backend. Make sure it is running, then try again.";
+        }
+      },
+    });
+  }
+
   const [usedIn, setUsedIn] = useState<UsedIn[]>([]);
   // The job's preset, for its name and licence badge (FRG-32). Missing if the folder is gone.
   const [preset, setPreset] = useState<Preset | null>(null);
@@ -358,7 +407,24 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
                   <Badge tone="special">Rigged</Badge> <span className="text-ink-3">{job.rig.bones} bones</span>
                 </>
               )}
+              {job.motion && (
+                <>
+                  {" "}
+                  <Badge tone="info">Motion</Badge> <span className="text-ink-3">{motionLength(job.motion)}</span>
+                </>
+              )}
             </dd>
+            {job.motion && (
+              <>
+                <dt>Name</dt>
+                <dd>
+                  {job.title ?? <span className="text-ink-3">No name yet</span>}{" "}
+                  <button type="button" className={btn("ghost", "xs")} onClick={rename}>
+                    Rename
+                  </button>
+                </dd>
+              </>
+            )}
             <dt>Seed</dt>
             <dd>{String(seed ?? "")}</dd>
             {width !== undefined && (
