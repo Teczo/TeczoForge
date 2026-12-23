@@ -84,6 +84,7 @@ export type JobQuery = {
   status: JobStatus | null;
   createdBy: string | null;
   projectId: string | null; // Only jobs in this project (FRG-40).
+  motionsOnly?: boolean; // Only motions from a video, for the Animate page (FRG-135).
 };
 
 // One team member who can log in. Accounts are made with "npm run user" (see setUser.ts).
@@ -471,6 +472,7 @@ export async function listJobs(query: JobQuery): Promise<Job[]> {
   if (query.status) filter.status = query.status;
   if (query.createdBy) filter.createdBy = query.createdBy;
   if (query.projectId) filter.projectId = query.projectId;
+  if (query.motionsOnly) filter.motion = { $exists: true };
   try {
     const jobs = await getJobsCollection();
     const found = await jobs.find(filter, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(query.limit).toArray();
