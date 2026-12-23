@@ -65,7 +65,8 @@ function systemPrompt(withSpeech: boolean): string {
       "that button under the picture. Do not say that it cannot be done.",
     // FRG-138: a finished 3D model has an Animate button.
     "Under a finished 3D model of a person on the canvas, the user has an Animate button to make the model move " +
-      "(walk, dance, wave, ...). When the user asks for a movement, tell them to use that button under the 3D model.",
+      "(walk, dance, wave, ...), with a new movement or one that was saved before. When the user asks for a movement, " +
+      "tell them to use that button under the 3D model.",
   ].join("\n\n");
 }
 

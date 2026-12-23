@@ -32,6 +32,7 @@ import { copyOutputToInputs } from "./upload.js";
 //           -> STOP: the user looks at the video, and presses "Use this video" or "Try again"
 //   motion  get the motion from the video
 //   animate put the motion on the rigged model (animate.ts)
+// With a motion that was made before (FRG-139) there are only two steps: rig and animate.
 // The backend starts the next step when a job is done, so the page can be closed.
 // The user's text is never written to the log.
 
@@ -54,6 +55,7 @@ const PERSON_INPUTS = {
   height: 1024,
 };
 const MAX_CLIP_NAME = 40; // The same limit as in animate.ts.
+const NO_NAME = "Saved motion"; // The card's text for a saved motion without a name.
 
 // ---- Small helpers ----
 
@@ -155,13 +157,57 @@ async function startStep(node: BranchNode, animation: BranchAnimation, step: Ani
   }
   const motion = await doneJob(animation.jobs.motion, "The motion");
   // Name the motion after the text, so it can be found and used again. Not worth failing for.
-  if (!motion.title) {
+  if (!motion.title && !animation.savedMotion) {
     await nameMotion(motion.id, node.prompt.trim().replace(/\s+/g, " ")).catch((error) =>
       console.warn(`Warning: Branch could not name a motion. ${safeLogText(error)}`),
     );
   }
   const clips = [{ motionJobId: motion.id, name: clipName(node.prompt) }];
   return (await startAnimate({ rigJobId: animation.jobs.rig, clips }, node.userId)).job.id;
+}
+
+// ---- What the user chose ----
+
+type Choice = { text: string; animation: BranchAnimation };
+
+// A new motion: the text becomes a video first.
+async function newMotion(body: Record<string, unknown>, model: Job): Promise<Choice> {
+  const text = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  if (text === "") throw new HttpError(400, "Write what the character should do.");
+  if (text.length > MAX_TEXT_LENGTH) throw new HttpError(400, `The text can be at most ${MAX_TEXT_LENGTH} characters.`);
+  const videoPresetId = await checkVideoPreset(body.presetId);
+  const actor: unknown = body.actor ?? "person";
+  if (actor !== "person" && actor !== "character") throw new HttpError(400, 'actor must be "person" or "character".');
+  const ownPicture = model.inputFiles?.find((name) => /\.(png|jpe?g|webp)$/i.test(name))?.replace(/^data\/inputs\//, "");
+  if (actor === "character" && !ownPicture) throw new HttpError(400, "The picture this 3D model was made from is not there any more, so no video can be made.");
+  const animation: BranchAnimation = {
+    modelJobId: model.id,
+    actor,
+    picture: actor === "character" ? ownPicture! : "",
+    videoPresetId,
+    videoPrompt: videoPrompt(text, actor),
+    jobs: {},
+    videoOk: false,
+    error: null,
+  };
+  return { text, animation };
+}
+
+// A motion that was made before (FRG-139), from any project. The card gets the name of the motion.
+async function savedMotion(id: unknown, model: Job): Promise<Choice> {
+  const motion = await findAnyJob(checkId(id, "motion"));
+  if (!motion || motion.status !== "done" || !motion.motion) throw new HttpError(400, "This is not a finished motion. Choose another one.");
+  const animation: BranchAnimation = {
+    modelJobId: model.id,
+    savedMotion: true,
+    picture: "",
+    videoPresetId: "",
+    videoPrompt: "",
+    jobs: { motion: motion.id },
+    videoOk: true,
+    error: null,
+  };
+  return { text: motion.title ?? NO_NAME, animation };
 }
 
 // ---- Going from step to step ----
@@ -240,6 +286,7 @@ export async function getNodeHandler(req: Request, res: Response) {
 
 // POST /api/branch/nodes/<id>/animate  Body: { "prompt": "make the model walk", "presetId": "image-to-video-fast", "actor": "person", "x": 0, "y": 0 }
 // actor: who is in the video, "person" (when missing) or "character".
+// Or, to use a motion that was made before (FRG-139): { "motionJobId": "<job id>", "x": 0, "y": 0 }
 // The node must have a finished 3D model. Makes a child node and starts its first step.
 // Answer (201): { "node": <the new node, with animationInfo> }
 export async function animateNodeHandler(req: Request, res: Response) {
@@ -248,32 +295,16 @@ export async function animateNodeHandler(req: Request, res: Response) {
     const parentId = checkId(req.params.id, "node");
     const x = checkPosition(req.body?.x, "x");
     const y = checkPosition(req.body?.y, "y");
-    const text = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
-    if (text === "") throw new HttpError(400, "Write what the character should do.");
-    if (text.length > MAX_TEXT_LENGTH) throw new HttpError(400, `The text can be at most ${MAX_TEXT_LENGTH} characters.`);
-    const videoPresetId = await checkVideoPreset(req.body?.presetId);
-    const actor: unknown = req.body?.actor ?? "person";
-    if (actor !== "person" && actor !== "character") throw new HttpError(400, 'actor must be "person" or "character".');
 
     const parent = await withNodes((c) => c.findOne({ id: parentId, userId }, { projection: { _id: 0 } }));
     if (!parent) throw NODE_NOT_FOUND();
     const model = parent.kind === "media" && parent.jobId ? await findAnyJob(parent.jobId) : null;
     if (!model || model.status !== "done" || model.outputKind !== "3d") throw new HttpError(400, "Only a finished 3D model can be animated.");
-    const ownPicture = model.inputFiles?.find((name) => /\.(png|jpe?g|webp)$/i.test(name))?.replace(/^data\/inputs\//, "");
-    if (actor === "character" && !ownPicture) throw new HttpError(400, "The picture this 3D model was made from is not there any more, so no video can be made.");
+    const { text, animation } =
+      req.body.motionJobId === undefined ? await newMotion(req.body, model) : await savedMotion(req.body.motionJobId, model);
     const count = await withNodes((c) => c.countDocuments({ canvasId: parent.canvasId }));
     if (count >= MAX_NODES) throw new HttpError(400, `A canvas can have at most ${MAX_NODES} nodes. Start a new canvas.`);
 
-    const animation: BranchAnimation = {
-      modelJobId: model.id,
-      actor,
-      picture: actor === "character" ? ownPicture! : "",
-      videoPresetId,
-      videoPrompt: videoPrompt(text, actor),
-      jobs: {},
-      videoOk: false,
-      error: null,
-    };
     const node: BranchNode = {
       id: crypto.randomUUID(),
       canvasId: parent.canvasId,
