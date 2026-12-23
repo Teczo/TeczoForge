@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from
 import { AudioLines, Box, ChevronDown, Download, Film, GitBranch, ImageIcon, Maximize, Maximize2, Minimize2, Music, Pencil, Plus, RotateCcw, Trash2, Wand2, X } from "lucide-react";
 import type { Project } from "./App";
 import { AnimateBox, AnimationBadge, AnimationBody } from "./BranchAnimation";
-import type { AnimationAction, AnimationActor, AnimationInfo } from "./BranchAnimation";
+import type { AnimateChoice, AnimationAction, AnimationActor, AnimationInfo } from "./BranchAnimation";
 import { askConfirm, askText } from "./dialogs";
 import { describeProgress } from "./Generate";
 import type { Preset, Progress } from "./Generate";
@@ -37,7 +37,7 @@ type BranchNode = {
   // "media": a node that made a job from a preset (FRG-124). Its prompt is the generation prompt.
   // "animation": a 3D model that gets a movement, step by step (FRG-138, see BranchAnimation.tsx).
   kind: "text" | "media" | "animation";
-  animation?: { jobs: Record<string, string>; actor?: AnimationActor };
+  animation?: { jobs: Record<string, string>; actor?: AnimationActor; savedMotion?: boolean };
   animationInfo?: AnimationInfo;
   media: MediaLabel | null;
   presetId?: string;
@@ -737,7 +737,7 @@ function CanvasView({ canvasId, models, onChanged }: { canvasId: string; models:
             onCreate={(presetId, inputs) => createMedia(node, presetId, inputs)}
             onCancelJob={() => cancelJob(node)}
             onRetry={() => retry(node)}
-            onAnimate={(prompt, presetId, actor) => createChild(node, "animate", { prompt, presetId, actor })}
+            onAnimate={(choice) => createChild(node, "animate", choice)}
             onAnimationAction={(action) => animationAction(node, action)}
             onCancelStep={(step) => cancelStep(node, step)}
           />
@@ -851,7 +851,7 @@ type NodeCardProps = {
   onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // The Create box (FRG-125).
   onCancelJob: () => void; // Media nodes: cancel the running job.
   onRetry: () => void; // Media nodes: a new node with the same values, after a failed job.
-  onAnimate: (prompt: string, presetId: string, actor: AnimationActor) => void; // 3D models: a new animation below (FRG-138).
+  onAnimate: (choice: AnimateChoice) => void; // 3D models: a new animation below (FRG-138).
   onAnimationAction: (action: AnimationAction) => Promise<void>; // Animation nodes.
   onCancelStep: (step: string) => Promise<void>; // Animation nodes: cancel the running step.
 };
@@ -874,11 +874,15 @@ function NodeCard(props: NodeCardProps) {
     setOverflows(answer.scrollHeight > answer.clientHeight + 1);
   }, [node.answer, expanded]);
 
-  // Tell the canvas how tall this card is, also while its answer grows.
+  // Tell the canvas how tall this card is, also while its answer grows. An open box (data-raised) does not
+  // count: it closes when the user presses its button, and then the new card would be placed too low.
   useEffect(() => {
     const card = ref.current;
     if (!card) return;
-    const observer = new ResizeObserver(() => onHeightRef.current(card.offsetHeight));
+    const observer = new ResizeObserver(() => {
+      const box = card.querySelector<HTMLElement>("[data-raised]");
+      onHeightRef.current(card.offsetHeight - (box?.offsetHeight ?? 0));
+    });
     observer.observe(card);
     return () => observer.disconnect();
   }, []);
@@ -887,7 +891,8 @@ function NodeCard(props: NodeCardProps) {
     <div
       ref={ref}
       onPointerDown={onPointerDown}
-      className="absolute cursor-grab rounded-[14px] border border-line bg-card p-4 shadow-soft active:cursor-grabbing"
+      // has-[[data-raised]]: an open box (Animate) makes the card longer. It then lies over the card below it.
+      className="absolute cursor-grab rounded-[14px] border border-line bg-card p-4 shadow-soft active:cursor-grabbing has-[[data-raised]]:z-[1]"
       style={{ left: node.x, top: node.y, width: NODE_WIDTH }}
     >
       <div className="mb-2 flex items-center gap-2">
@@ -911,7 +916,7 @@ function NodeCard(props: NodeCardProps) {
       {node.kind === "media" ? (
         <MediaBody node={node} onCancel={onCancelJob} onRetry={onRetry} canRetry={canCreate} presets={presets} onCreate={onCreate} onAnimate={props.onAnimate} />
       ) : node.animationInfo ? (
-        <AnimationBody prompt={node.prompt} actor={node.animation?.actor ?? "character"} info={node.animationInfo} onAction={props.onAnimationAction} onCancel={props.onCancelStep} />
+        <AnimationBody prompt={node.prompt} actor={node.animation?.actor ?? "character"} savedMotion={node.animation?.savedMotion ?? false} info={node.animationInfo} onAction={props.onAnimationAction} onCancel={props.onCancelStep} />
       ) : (
         <div className="text-sm font-medium whitespace-pre-wrap text-ink">{node.prompt}</div>
       )}
@@ -1155,7 +1160,7 @@ type MediaBodyProps = {
   canRetry: boolean;
   presets: Preset[];
   onCreate: (presetId: string, inputs: Record<string, unknown>) => void; // A child made from this node's picture (FRG-126).
-  onAnimate: (prompt: string, presetId: string, actor: AnimationActor) => void; // A child made from this node's 3D model (FRG-138).
+  onAnimate: (choice: AnimateChoice) => void; // A child made from this node's 3D model (FRG-138).
 };
 
 function MediaBody({ node, onCancel, onRetry, canRetry, presets, onCreate, onAnimate }: MediaBodyProps) {
