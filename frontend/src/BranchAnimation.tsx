@@ -4,14 +4,14 @@ import { describeProgress } from "./Generate";
 import type { Preset, Progress } from "./Generate";
 import Media, { ModelPreview } from "./Media";
 import type { OutputKind } from "./Media";
-import { Badge, btn, FIELD } from "./ui";
+import { Badge, btn, FIELD, Tabs } from "./ui";
 
 // Animate a 3D model on the Branch canvas (FRG-138, see backend/src/branchAnimate.ts).
 // AnimateBox: the button and the text box under a finished 3D model. AnimationBody: the card that
 // shows the steps. The backend goes from step to step. It only waits after the video, until the user
 // presses "Use this video".
 
-type StepId = "rig" | "video" | "motion" | "animate";
+type StepId = "rig" | "picture" | "video" | "motion" | "animate";
 type StepJob = { status: string; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
 export type AnimationInfo = {
   state: "running" | "check" | "failed" | "done";
@@ -20,9 +20,12 @@ export type AnimationInfo = {
   steps: Partial<Record<StepId, StepJob | null>>;
 };
 export type AnimationAction = "use-video" | "new-video" | "retry";
+// Who is in the video that the movement is taken from.
+export type AnimationActor = "person" | "character";
 
 const STEPS: { id: StepId; label: string }[] = [
   { id: "rig", label: "Add a skeleton" },
+  { id: "picture", label: "Make a picture of a person" }, // Only when the video shows a person.
   { id: "video", label: "Make a video" },
   { id: "motion", label: "Get the motion from the video" },
   { id: "animate", label: "Put the motion on the model" },
@@ -30,6 +33,10 @@ const STEPS: { id: StepId; label: string }[] = [
 
 const MAX_TEXT = 500; // The same limit as the backend.
 const DEFAULT_VIDEO_PRESET = "image-to-video-fast";
+const ACTORS: { value: AnimationActor; label: string; help: string }[] = [
+  { value: "person", label: "A person", help: "Best for most characters, also robots. You check a video of a person, then your model gets the same movement." },
+  { value: "character", label: "This character", help: "Uses the picture of your model. Only for a character that looks like a real person: a robot is often not found in the video." },
+];
 
 // Video presets that need only a start picture and a text.
 function videoPresets(presets: Preset[]): Preset[] {
@@ -43,13 +50,14 @@ function videoPresets(presets: Preset[]): Preset[] {
 
 // ---- Under a finished 3D model ----
 
-type AnimateBoxProps = { presets: Preset[]; disabled: boolean; onAnimate: (prompt: string, presetId: string) => void };
+type AnimateBoxProps = { presets: Preset[]; disabled: boolean; onAnimate: (prompt: string, presetId: string, actor: AnimationActor) => void };
 
 export function AnimateBox({ presets, disabled, onAnimate }: AnimateBoxProps) {
   const fitting = videoPresets(presets);
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState("");
+  const [actor, setActor] = useState<AnimationActor>("person");
   const preset = fitting.find((p) => p.id === chosen) ?? fitting.find((p) => p.id === DEFAULT_VIDEO_PRESET) ?? fitting[0];
   // Animate needs a preset that rigs and one that gets the motion from a video.
   if (!preset || !["rig", "motion"].every((type) => presets.some((p) => p.type === type))) return null;
@@ -79,9 +87,11 @@ export function AnimateBox({ presets, disabled, onAnimate }: AnimateBoxProps) {
             data-scroll=""
             className={`${FIELD} resize-y py-1.5 text-[13px]`}
           />
-          <p className="mt-1.5 mb-2 text-xs text-ink-3">
-            For one person with two arms and two legs. First a video is made from the picture. You check it, then the model gets the same movement.
-          </p>
+          <div className="mt-1.5 text-xs text-ink-2">Make the video with</div>
+          <div className="mt-1">
+            <Tabs label="Make the video with" items={ACTORS} value={actor} onChange={setActor} />
+          </div>
+          <p className="mt-1.5 mb-2 text-xs text-ink-3">{ACTORS.find((a) => a.value === actor)!.help} The model needs two arms and two legs.</p>
           <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <select
@@ -101,7 +111,7 @@ export function AnimateBox({ presets, disabled, onAnimate }: AnimateBoxProps) {
             <button
               type="button"
               onClick={() => {
-                onAnimate(text.trim(), preset.id);
+                onAnimate(text.trim(), preset.id, actor);
                 setOpen(false);
                 setText("");
               }}
@@ -128,12 +138,13 @@ export function AnimationBadge({ info }: { info: AnimationInfo }) {
 
 type AnimationBodyProps = {
   prompt: string;
+  actor: AnimationActor;
   info: AnimationInfo;
   onAction: (action: AnimationAction) => Promise<void>;
   onCancel: (step: StepId) => Promise<void>;
 };
 
-export function AnimationBody({ prompt, info, onAction, onCancel }: AnimationBodyProps) {
+export function AnimationBody({ prompt, actor, info, onAction, onCancel }: AnimationBodyProps) {
   // A button was pressed, and the backend has not answered yet.
   const [busy, setBusy] = useState(false);
   const [open3d, setOpen3d] = useState(false);
@@ -154,7 +165,8 @@ export function AnimationBody({ prompt, info, onAction, onCancel }: AnimationBod
 
   const video = info.steps.video?.outputUrl;
   const result = info.steps.animate?.outputUrl;
-  const current = STEPS.findIndex((step) => step.id === info.step);
+  const steps = STEPS.filter((step) => step.id !== "picture" || actor === "person");
+  const current = steps.findIndex((step) => step.id === info.step);
   // While the user checks the video, or when they want to see it again.
   const videoShown = video && (info.state === "check" || showVideo);
 
@@ -168,7 +180,7 @@ export function AnimationBody({ prompt, info, onAction, onCancel }: AnimationBod
         </div>
       ) : (
         <ol className="m-0 mt-3 flex list-none flex-col gap-1.5 p-0">
-          {STEPS.map((step, index) => {
+          {steps.map((step, index) => {
             const done = index < current || (step.id === info.step && info.state === "check");
             const active = !done && step.id === info.step;
             const failed = active && info.state === "failed";
@@ -217,7 +229,7 @@ export function AnimationBody({ prompt, info, onAction, onCancel }: AnimationBod
       )}
       {info.state === "check" && (
         <>
-          <p className="mt-2 mb-0 text-xs text-ink-3">The model will move like this. Is the whole body in view, and is the movement right?</p>
+          <p className="mt-2 mb-0 text-xs text-ink-3">{actor === "person" ? "Your model will move like this person." : "The model will move like this."} Is the whole body in view, and is the movement right?</p>
           <div className="mt-2 flex justify-end gap-2">
             <button type="button" onClick={() => press(() => onAction("new-video"))} disabled={busy} title="Make another video with the same text" className={btn("ghost", "xs")}>
               <RotateCcw size={14} strokeWidth={1.5} />
