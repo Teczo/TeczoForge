@@ -9,6 +9,7 @@ import { MoveToProject } from "./ProjectDialogs";
 import Media, { outputKind, useAvatarCheck } from "./Media";
 import SendToMenu, { ExtendButton } from "./SendToMenu";
 import ChainView from "./ChainView";
+import FbxButton from "./FbxButton";
 import { ArrowLeft, ArrowRight, Download, Folder, MessageSquare, PersonStanding, Play, Repeat, Volume2 } from "lucide-react";
 
 // How many results the gallery shows: the newest ones.
@@ -39,6 +40,7 @@ type Job = {
   projectId?: string; // The project of the job (FRG-40).
   rig?: { bones: number; fingersRenamed: boolean }; // A rigged 3D model (FRG-131).
   motion?: { seconds: number; fps: number; frames: number }; // A motion from a video (FRG-133).
+  animation?: { rigJobId: string }; // An animated character (FRG-134).
   title?: string; // A motion's name, for example "Walk" (FRG-133). Board cards have one too.
 };
 
@@ -523,6 +525,7 @@ function Detail({ job, onBack, onUseAgain, onUseInChat, onSendToGenerate, projec
             <a className="button" href={job.imageUrl!} download>
               <Download size={18} /> Download
             </a>
+            {(job.rig || job.animation) && job.id && <FbxButton jobId={job.id} look="button" iconSize={18} />}
             {/* Jobs from before FRG-20 have no id, so they cannot be moved. */}
             {job.id && projects.length > 0 && (
               <button className="button" onClick={() => setMoving(true)}>

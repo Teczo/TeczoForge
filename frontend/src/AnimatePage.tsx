@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArrowLeft, Check, Circle, CircleAlert, Download, LoaderCircle, PersonStanding, Repeat } from "lucide-react";
 import { defaultValues, describeProgress, ImageBox, toInputs } from "./Generate";
 import type { Preset, Progress } from "./Generate";
+import FbxButton from "./FbxButton";
 import Media from "./Media";
 import PresetBadges, { confirmResearchOnly, formatSeconds } from "./PresetBadges";
 import { loadPresets } from "./SendToMenu";
@@ -715,6 +716,7 @@ function ResultPanel({ job, clips, onAgain }: { job: Job; clips: Clip[]; onAgain
         <a className={btn("primary")} href={job.imageUrl!} download>
           <Download {...ICON} /> Download
         </a>
+        <FbxButton jobId={job.id} />
         <Button onClick={onAgain}>
           <Repeat {...ICON} /> Animate again
         </Button>

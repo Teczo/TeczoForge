@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Circle, CircleAlert, Download, Film, LoaderCircle, PersonStanding, RotateCcw } from "lucide-react";
 import { describeProgress } from "./Generate";
 import type { Preset, Progress } from "./Generate";
+import FbxButton from "./FbxButton";
 import Media, { ModelPreview } from "./Media";
 import type { OutputKind } from "./Media";
 import { Badge, btn, FIELD, Tabs } from "./ui";
@@ -12,7 +13,7 @@ import { Badge, btn, FIELD, Tabs } from "./ui";
 // presses "Use this video".
 
 type StepId = "rig" | "picture" | "video" | "motion" | "animate";
-type StepJob = { status: string; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
+type StepJob = { jobId: string; status: string; progress: Progress | null; outputUrl: string | null; outputKind: OutputKind | null; error: string | null };
 export type AnimationInfo = {
   state: "running" | "check" | "failed" | "done";
   step: StepId; // The step that runs, waits for the user, or failed.
@@ -243,7 +244,7 @@ export function AnimationBody({ prompt, actor, info, onAction, onCancel }: Anima
       )}
 
       {info.state !== "check" && (video || result) && (
-        <div className="mt-2 flex justify-end gap-2">
+        <div className="mt-2 flex flex-wrap justify-end gap-2">
           {video && (
             <button type="button" onClick={() => setShowVideo(!showVideo)} aria-expanded={showVideo} className={btn("ghost", "xs")}>
               <Film size={14} strokeWidth={1.5} />
@@ -256,6 +257,7 @@ export function AnimationBody({ prompt, actor, info, onAction, onCancel }: Anima
               Download
             </a>
           )}
+          {result && <FbxButton jobId={info.steps.animate!.jobId} look={btn("secondary", "xs")} iconSize={14} />}
         </div>
       )}
     </>

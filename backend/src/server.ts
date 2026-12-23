@@ -32,6 +32,7 @@ import { INPUTS_DIR } from "./inputs.js";
 import { lastFrameHandler } from "./lastFrame.js";
 import { chainHandler, joinHandler } from "./join.js";
 import { animateHandler } from "./animate.js";
+import { FBX_DIR, fbxHandler } from "./fbx.js";
 import { createChainHandler } from "./chain.js";
 import { extendHandler, sendToHandler, usedInHandler } from "./sendTo.js";
 import { listPresets } from "./presets.js";
@@ -181,6 +182,7 @@ app.post("/api/jobs/:id/extend", extendHandler);
 app.get("/api/jobs/:id/chain", chainHandler);
 app.post("/api/jobs/:id/join", joinHandler);
 app.post("/api/animate", express.json(), animateHandler); // Put motions on a rigged character (FRG-134).
+app.post("/api/jobs/:id/fbx", fbxHandler); // A rigged or animated character as .fbx for Unity (FRG-136).
 // "Make a longer video" (FRG-56): make all clips one after the other, then join them.
 app.post("/api/chains", express.json(), createChainHandler);
 // Move one job to another project (FRG-43).
@@ -326,6 +328,8 @@ app.use(
     },
   }),
 );
+// The .fbx files made with "Download FBX" (FRG-136). Behind the login, like outputs.
+app.use("/api/fbx", express.static(FBX_DIR));
 // Pictures of 3D models for the grids (see thumbnails.ts). The browser draws one and sends it here.
 app.use("/api/thumbnails", express.static(THUMBNAILS_DIR));
 app.post("/api/thumbnails/:name", express.raw({ type: "image/png", limit: MAX_THUMBNAIL_BYTES }), saveThumbnailHandler);
