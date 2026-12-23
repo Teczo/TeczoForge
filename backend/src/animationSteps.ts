@@ -6,8 +6,10 @@ import type { NodeJob } from "./branch.js";
 
 export const STEPS: AnimationStep[] = ["rig", "picture", "video", "motion", "animate"];
 
-// The steps of one animation: the picture of a person is only made when the video shows a person.
-export const stepsOf = (animation: BranchAnimation) => STEPS.filter((step) => step !== "picture" || animation.actor === "person");
+// The steps of one animation. With a saved motion (FRG-139) there is no video to make. The picture of a
+// person is only made when the video shows a person.
+export const stepsOf = (animation: BranchAnimation): AnimationStep[] =>
+  animation.savedMotion ? ["rig", "animate"] : STEPS.filter((step) => step !== "picture" || animation.actor === "person");
 
 // "check": the video is done and waits for "Use this video". `step` is the step it is about.
 export type AnimationState = { state: "running" | "check" | "failed" | "done"; step: AnimationStep; error: string | null };

@@ -411,6 +411,9 @@ export type AnimationActor = "person" | "character";
 export type BranchAnimation = {
   modelJobId: string; // The 3D model (the parent node's job).
   actor?: AnimationActor; // Missing on the first animations: "character".
+  // FRG-139: a motion that was made before. Its job is in `jobs.motion` from the start, and there is no
+  // video: picture, videoPresetId and videoPrompt are empty.
+  savedMotion?: boolean;
   picture: string; // The start picture of the video: a name in data/inputs. Empty until the person's picture is there.
   videoPresetId: string;
   videoPrompt: string; // The node's prompt, with the text about the camera added.
