@@ -400,11 +400,14 @@ export type BranchCanvas = {
 // A media label on a Branch node (FRG-123). `lyrics` only for music ("[instrumental]" when there are none).
 export type BranchMedia = { kind: "image" | "music" | "speech"; prompt: string; lyrics?: string };
 
-// An animation of a 3D model (FRG-138). One node runs four jobs, one after another (see branchAnimate.ts).
-export type AnimationStep = "rig" | "video" | "motion" | "animate";
+// An animation of a 3D model (FRG-138). One node runs its jobs one after another (see branchAnimate.ts).
+export type AnimationStep = "rig" | "picture" | "video" | "motion" | "animate";
+// Who is in the video: a person, or the character itself. The motion step finds a person best.
+export type AnimationActor = "person" | "character";
 export type BranchAnimation = {
   modelJobId: string; // The 3D model (the parent node's job).
-  picture: string; // The start picture of the video: a name in data/inputs.
+  actor?: AnimationActor; // Missing on the first animations: "character".
+  picture: string; // The start picture of the video: a name in data/inputs. Empty until the person's picture is there.
   videoPresetId: string;
   videoPrompt: string; // The node's prompt, with the text about the camera added.
   jobs: Partial<Record<AnimationStep, string>>; // The job of each step that was started.
@@ -804,6 +807,17 @@ export async function findUsedIn(id: string): Promise<Job[]> {
   try {
     const jobs = await getJobsCollection();
     return await jobs.find({ sourceJobId: id }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray();
+  } catch (error) {
+    console.warn(`Warning: could not read the jobs. ${safeMessage(error)}`);
+    throw new HttpError(503, "This is not available because MongoDB cannot be reached.");
+  }
+}
+
+// The finished jobs of a preset with exactly this prompt, oldest first (FRG-138: the person's picture).
+export async function findDoneJobs(presetId: string, prompt: string): Promise<Job[]> {
+  try {
+    const jobs = await getJobsCollection();
+    return await jobs.find({ presetId, status: "done", "inputs.prompt": prompt }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray();
   } catch (error) {
     console.warn(`Warning: could not read the jobs. ${safeMessage(error)}`);
     throw new HttpError(503, "This is not available because MongoDB cannot be reached.");

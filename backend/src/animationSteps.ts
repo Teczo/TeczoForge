@@ -4,7 +4,10 @@ import type { NodeJob } from "./branch.js";
 // Where an animation node of the Branch canvas is (FRG-138). Worked out from its jobs each time, so
 // nothing else has to be saved. Only this small calculation is here; branchAnimate.ts starts the steps.
 
-export const STEPS: AnimationStep[] = ["rig", "video", "motion", "animate"];
+export const STEPS: AnimationStep[] = ["rig", "picture", "video", "motion", "animate"];
+
+// The steps of one animation: the picture of a person is only made when the video shows a person.
+export const stepsOf = (animation: BranchAnimation) => STEPS.filter((step) => step !== "picture" || animation.actor === "person");
 
 // "check": the video is done and waits for "Use this video". `step` is the step it is about.
 export type AnimationState = { state: "running" | "check" | "failed" | "done"; step: AnimationStep; error: string | null };
@@ -14,7 +17,7 @@ export type AnimationInfo = AnimationState & { steps: Partial<Record<AnimationSt
 
 export function animationState(animation: BranchAnimation, jobs: AnimationInfo["steps"]): AnimationState {
   if (jobs.animate?.status === "done") return { state: "done", step: "animate", error: null };
-  for (const step of STEPS) {
+  for (const step of stepsOf(animation)) {
     if (!animation.jobs[step]) {
       if (step === "motion" && !animation.videoOk) return { state: "check", step: "video", error: null };
       // Not started yet: it starts now, or it could not start.

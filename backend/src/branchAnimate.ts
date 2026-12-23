@@ -2,7 +2,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import type { Request, Response } from "express";
 import { startAnimate } from "./animate.js";
-import { STEPS } from "./animationSteps.js";
+import { STEPS, stepsOf } from "./animationSteps.js";
 import {
   CANVAS_NOT_FOUND,
   checkId,
@@ -16,17 +16,19 @@ import {
   withNodes,
 } from "./branch.js";
 import { safeLogText } from "./claudeClient.js";
-import { findUsedIn } from "./db.js";
-import type { AnimationStep, BranchAnimation, BranchNode, Job } from "./db.js";
+import { findDoneJobs, findUsedIn } from "./db.js";
+import type { AnimationActor, AnimationStep, BranchAnimation, BranchNode, Job } from "./db.js";
 import { HttpError } from "./httpError.js";
 import { findAnyJob, nameMotion, newJob, onJobDone, OUTPUTS_DIR, queueJob } from "./jobs.js";
 import { listPresets, loadPreset } from "./presets.js";
 import type { Preset } from "./presets.js";
+import { copyOutputToInputs } from "./upload.js";
 
 // Animate a 3D model on the Branch canvas (FRG-138, ticket: docs/tickets/FRG-138_Branch_animate_ticket.md).
-// One node ("animation") runs four normal jobs, one after another:
+// One node ("animation") runs normal jobs, one after another:
 //   rig     add a skeleton to the 3D model (an older rig of the same model is used again)
-//   video   the picture the model was made from, and what the character should do
+//   picture a picture of a person, only for a video with a person (made once, then used again)
+//   video   the person's picture (or the picture the model was made from), and what to do
 //           -> STOP: the user looks at the video, and presses "Use this video" or "Try again"
 //   motion  get the motion from the video
 //   animate put the motion on the rigged model (animate.ts)
@@ -36,6 +38,21 @@ import type { Preset } from "./presets.js";
 const MAX_TEXT_LENGTH = 500;
 // A good motion needs the whole body and a still camera (the same text as in FRG-135).
 const PROMPT_ENDING = "The whole body stays in view. Static camera, the camera does not move.";
+
+// The motion step is made for people: it often finds no body in a video of a robot. So the video shows
+// a person by default. This is the picture it starts from: standing straight, the whole body in view.
+// The seed is fixed, so it is the same person if the picture has to be made again.
+const PERSON_PRESET = "text-to-image-basic";
+const PERSON_INPUTS = {
+  prompt:
+    "Full body studio photo of a fit adult man standing straight, facing the camera. He wears a plain fitted grey t-shirt, " +
+    "plain black fitted leggings and white running shoes. His arms hang relaxed at his sides, a little away from the body, " +
+    "and his feet are hip width apart. His whole body is in view from the top of his head to his shoes, small in the frame, " +
+    "with empty space all around him. Plain light grey seamless background, soft even light, camera at waist height, sharp focus.",
+  seed: 2802190484852695,
+  width: 1024,
+  height: 1024,
+};
 const MAX_CLIP_NAME = 40; // The same limit as in animate.ts.
 
 // ---- Small helpers ----
@@ -87,31 +104,49 @@ async function startJob(node: BranchNode, presetId: string, inputs: Record<strin
   return live.job.id;
 }
 
-// The newest finished rig of this 3D model whose file is still there, or null.
-async function olderRig(modelJobId: string): Promise<string | null> {
-  const rigs = (await findUsedIn(modelJobId)).filter((job) => job.rig && job.status === "done").reverse();
-  for (const rig of rigs) {
-    const there = await access(path.join(OUTPUTS_DIR, fileNameOf(rig))).then(() => true, () => false);
-    if (there) return rig.id;
+// The newest of these finished jobs whose file is still there, or null.
+async function newestWithFile(jobs: Job[]): Promise<string | null> {
+  for (const job of [...jobs].reverse()) {
+    if (!job.imageUrl) continue;
+    const there = await access(path.join(OUTPUTS_DIR, fileNameOf(job))).then(() => true, () => false);
+    if (there) return job.id;
   }
   return null;
+}
+
+// The text for the video preset. With a person, the user's text can say "the robot" or "the model".
+// So the text says who moves, or the video could turn the person into a robot.
+function videoPrompt(text: string, actor: AnimationActor): string {
+  const movement = /[.!?]$/.test(text) ? text : `${text}.`;
+  if (actor === "character") return `${movement} ${PROMPT_ENDING}`;
+  return `The man starts to move right away. He does this movement: ${movement} He stays the same man, in the middle of the picture. ${PROMPT_ENDING}`;
 }
 
 // Start a step and return its job id. Throws an HttpError with a message for the user.
 async function startStep(node: BranchNode, animation: BranchAnimation, step: AnimationStep): Promise<string> {
   if (step === "rig") {
-    const older = await olderRig(animation.modelJobId);
+    const older = await newestWithFile((await findUsedIn(animation.modelJobId)).filter((job) => job.rig && job.status === "done"));
     if (older) return older;
     const model = await doneJob(animation.modelJobId, "The 3D model");
     const { id, preset } = await presetOfType("rig");
     return await startJob(node, id, { [inputKey(preset, "model") ?? "model"]: fileNameOf(model) }, model.id);
   }
+  if (step === "picture") {
+    const older = await newestWithFile(await findDoneJobs(PERSON_PRESET, PERSON_INPUTS.prompt));
+    return older ?? (await startJob(node, PERSON_PRESET, PERSON_INPUTS, undefined));
+  }
   if (step === "video") {
     const { preset } = await loadPreset(animation.videoPresetId);
-    const model = await findAnyJob(animation.modelJobId);
+    // The job the start picture came from.
+    let from = (await findAnyJob(animation.modelJobId))?.sourceJobId;
+    if (animation.actor === "person") {
+      const person = await doneJob(animation.jobs.picture, "The picture of the person");
+      from = person.id;
+      if (!animation.picture) animation.picture = (await copyOutputToInputs(person.imageUrl, false)).name;
+    }
     // No seed: every video gets a new random one.
     const inputs = { [inputKey(preset, "image")!]: animation.picture, [inputKey(preset, "text")!]: animation.videoPrompt };
-    return await startJob(node, animation.videoPresetId, inputs, model?.sourceJobId);
+    return await startJob(node, animation.videoPresetId, inputs, from);
   }
   if (step === "motion") {
     const video = await doneJob(animation.jobs.video, "The video");
@@ -155,7 +190,7 @@ async function carryOn(nodeId: string): Promise<void> {
     if (state !== "running" || node.animation.jobs[step]) return; // Finished, failed, waiting for the user, or busy.
     try {
       const jobId = await startStep(node, node.animation, step);
-      await withNodes((c) => c.updateOne({ id: nodeId }, { $set: { [`animation.jobs.${step}`]: jobId } }));
+      await withNodes((c) => c.updateOne({ id: nodeId }, { $set: { [`animation.jobs.${step}`]: jobId, "animation.picture": node.animation!.picture } }));
       console.log(`Branch: animation step "${step}" of node ${nodeId}.`);
     } catch (error) {
       await withNodes((c) => c.updateOne({ id: nodeId }, { $set: { "animation.error": messageOf(error) } }));
@@ -175,11 +210,11 @@ function carryOnSoon(nodeId: string) {
   }).catch((error) => console.warn(`Warning: Branch could not carry on an animation. ${safeLogText(error)}`));
 }
 
-// A rig or a motion is done: start the next step of its node. (After a video the user looks first,
+// A rig, a person's picture or a motion is done: start the next step of its node. (After a video the user looks first,
 // and "animate" is the last step.) This also works for a job that finished after a restart.
 onJobDone((job) => {
-  if (!job.rig && !job.motion) return;
-  withNodes((c) => c.findOne({ $or: [{ "animation.jobs.rig": job.id }, { "animation.jobs.motion": job.id }] })).then(
+  if (!job.rig && !job.motion && job.presetId !== PERSON_PRESET) return;
+  withNodes((c) => c.findOne({ $or: ["rig", "picture", "motion"].map((step) => ({ [`animation.jobs.${step}`]: job.id })) })).then(
     (node) => node && carryOnSoon(node.id),
     () => {}, // MongoDB is offline: withNodes has written a warning. The page asks again (getNodeHandler).
   );
@@ -203,7 +238,8 @@ export async function getNodeHandler(req: Request, res: Response) {
   }
 }
 
-// POST /api/branch/nodes/<id>/animate  Body: { "prompt": "make the model walk", "presetId": "image-to-video-fast", "x": 0, "y": 0 }
+// POST /api/branch/nodes/<id>/animate  Body: { "prompt": "make the model walk", "presetId": "image-to-video-fast", "actor": "person", "x": 0, "y": 0 }
+// actor: who is in the video, "person" (when missing) or "character".
 // The node must have a finished 3D model. Makes a child node and starts its first step.
 // Answer (201): { "node": <the new node, with animationInfo> }
 export async function animateNodeHandler(req: Request, res: Response) {
@@ -216,21 +252,24 @@ export async function animateNodeHandler(req: Request, res: Response) {
     if (text === "") throw new HttpError(400, "Write what the character should do.");
     if (text.length > MAX_TEXT_LENGTH) throw new HttpError(400, `The text can be at most ${MAX_TEXT_LENGTH} characters.`);
     const videoPresetId = await checkVideoPreset(req.body?.presetId);
+    const actor: unknown = req.body?.actor ?? "person";
+    if (actor !== "person" && actor !== "character") throw new HttpError(400, 'actor must be "person" or "character".');
 
     const parent = await withNodes((c) => c.findOne({ id: parentId, userId }, { projection: { _id: 0 } }));
     if (!parent) throw NODE_NOT_FOUND();
     const model = parent.kind === "media" && parent.jobId ? await findAnyJob(parent.jobId) : null;
     if (!model || model.status !== "done" || model.outputKind !== "3d") throw new HttpError(400, "Only a finished 3D model can be animated.");
-    const picture = model.inputFiles?.find((name) => /\.(png|jpe?g|webp)$/i.test(name))?.replace(/^data\/inputs\//, "");
-    if (!picture) throw new HttpError(400, "The picture this 3D model was made from is not there any more, so no video can be made.");
+    const ownPicture = model.inputFiles?.find((name) => /\.(png|jpe?g|webp)$/i.test(name))?.replace(/^data\/inputs\//, "");
+    if (actor === "character" && !ownPicture) throw new HttpError(400, "The picture this 3D model was made from is not there any more, so no video can be made.");
     const count = await withNodes((c) => c.countDocuments({ canvasId: parent.canvasId }));
     if (count >= MAX_NODES) throw new HttpError(400, `A canvas can have at most ${MAX_NODES} nodes. Start a new canvas.`);
 
     const animation: BranchAnimation = {
       modelJobId: model.id,
-      picture,
+      actor,
+      picture: actor === "character" ? ownPicture! : "",
       videoPresetId,
-      videoPrompt: `${text}${/[.!?]$/.test(text) ? "" : "."} ${PROMPT_ENDING}`,
+      videoPrompt: videoPrompt(text, actor),
       jobs: {},
       videoOk: false,
       error: null,
@@ -258,10 +297,14 @@ export async function animateNodeHandler(req: Request, res: Response) {
       createdAt: new Date(),
     };
     // The first step starts before the node is saved: if it cannot start (ComfyUI is off, ...), the
-    // user gets the message and no broken card. An older rig is done already, so then the video starts too.
+    // user gets the message and no broken card. An older rig (or picture) is done already, so then the
+    // step after it starts too.
     await inTurn(async () => {
-      animation.jobs.rig = await startStep(node, animation, "rig");
-      if ((await findAnyJob(animation.jobs.rig))?.status === "done") animation.jobs.video = await startStep(node, animation, "video");
+      for (const step of stepsOf(animation)) {
+        const jobId = await startStep(node, animation, step);
+        animation.jobs[step] = jobId;
+        if (step === "video" || (await findAnyJob(jobId))?.status !== "done") break;
+      }
       await withNodes((c) => c.insertOne({ ...node }));
     });
     await withCanvases((c) => c.updateOne({ id: parent.canvasId, userId }, { $set: { updatedAt: node.createdAt } }));
