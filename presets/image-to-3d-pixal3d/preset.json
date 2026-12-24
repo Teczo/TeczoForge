@@ -22,6 +22,15 @@
       ],
       "note": "Choose Game character if you want to rig and animate it."
     },
+    {
+      "key": "texture_size", "label": "Texture size", "kind": "number", "node": "288", "field": "value", "default": 4096,
+      "options": [
+        { "value": 4096, "label": "4K" },
+        { "value": 2048, "label": "2K" },
+        { "value": 1024, "label": "1K" }
+      ],
+      "note": "Size of the colour and surface pictures. Smaller uses less graphics memory in a game."
+    },
     { "key": "seed", "label": "Seed", "kind": "seed", "node": "3", "field": "seed" }
   ],
   "output": { "node": "322" }
