@@ -673,7 +673,7 @@ onJobDone((job) => {
 });
 
 // POST /api/games/<id>/export (FRG-70)
-// Writes the Unity-ready folder {GAME_EXPORT_DIR}/{CODE}_Assets/ (see gameExport.ts). Only writes
+// Writes the folder for Unity or Unreal, {GAME_EXPORT_DIR}/{CODE}_Assets/ (see gameExport.ts). Only writes
 // and overwrites; nothing in the folder is deleted. Answer: { folder, written, overwritten, missing, problems, notes }.
 export async function exportGameHandler(req: Request, res: Response) {
   try {

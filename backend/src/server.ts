@@ -225,7 +225,7 @@ app.post("/api/games/:id/assets/:assetId/variant", variantHandler);
 app.post("/api/games/:id/assets/:assetId/animated", express.json(), useAnimatedHandler);
 app.patch("/api/games/:id/assets/:assetId", express.json(), editAssetHandler);
 app.post("/api/games/:id/assets/:assetId/done-by-hand", doneByHandHandler);
-// Export to a Unity-ready folder with asset_manifest.json (FRG-70).
+// Export to a folder for Unity or Unreal, with asset_manifest.json (FRG-70).
 app.post("/api/games/:id/export", exportGameHandler);
 
 // Packs (see packFile.ts, FRG-77): check a pack .md file and answer with its plan. Same 1 MB limit as game files.

@@ -526,7 +526,14 @@ function GameDetail({ id }: { id: string }) {
           {gameBatches.map((batch) => (
             <BatchBar key={batch.id} batchId={batch.id} />
           ))}
-          <GameSteps gameId={detail.game.id} projectName={detail.game.name} concept={concept} assets={assets} onChanged={load} />
+          <GameSteps
+            gameId={detail.game.id}
+            projectName={detail.game.name}
+            engine={detail.game.pipeline === "Unreal" ? "Unreal" : "Unity"}
+            concept={concept}
+            assets={assets}
+            onChanged={load}
+          />
 
           <Table head={["Id", "Type", "Use", "Needs", "Status"]}>
             {assets.map((asset) => (
@@ -599,6 +606,7 @@ type StepResult = { text: string; errors: string[] };
 type GameStepsProps = {
   gameId: string;
   projectName: string;
+  engine: "Unity" | "Unreal"; // Which export kit the game gets (FRG-141).
   concept: GameAsset | undefined;
   assets: GameAsset[];
   onChanged: () => void; // Load the game again.
@@ -608,7 +616,7 @@ type GameStepsProps = {
 // 1. "Make concept art": 3 pictures in the game's style. Approve one (the same Approve as every asset, FRG-69).
 // 2. "Create all asset cards": only after a concept is chosen. One board card per planned asset.
 // 3. "Generate all": one batch of every Ready card of this game. It runs one card at a time (FRG-75).
-function GameSteps({ gameId, projectName, concept, assets, onChanged }: GameStepsProps) {
+function GameSteps({ gameId, projectName, engine, concept, assets, onChanged }: GameStepsProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<StepResult | null>(null);
   const [exportReport, setExportReport] = useState<ExportReport | null>(null);
@@ -653,7 +661,7 @@ function GameSteps({ gameId, projectName, concept, assets, onChanged }: GameStep
     }
   }
 
-  // "Export to Unity folder" (FRG-70): the backend writes the folder and answers with a report.
+  // "Export to Unity folder" (FRG-70), or Unreal (FRG-141): the backend writes the folder and answers with a report.
   async function exportGame() {
     setExportReport(null);
     const answer = await post("export", `/api/games/${gameId}/export`);
@@ -726,10 +734,12 @@ function GameSteps({ gameId, projectName, concept, assets, onChanged }: GameStep
 
       <StepBox
         number={4}
-        title="Export to Unity folder"
-        text="Writes every approved asset, the concept art, the design file and asset_manifest.json into one folder. Characters with a skeleton also get an .fbx file (a few seconds each). Copy the folder into Unity's Assets folder. Exporting again only adds and replaces files."
+        title={`Export to ${engine} folder`}
+        text={`Writes every approved asset, the concept art, the design file and asset_manifest.json into one folder. Characters with a skeleton also get an .fbx file (a few seconds each). ${
+          engine === "Unreal" ? "Keep the folder outside the Content folder, and let Claude Code import it into Unreal." : "Copy the folder into Unity's Assets folder."
+        } Exporting again only adds and replaces files.`}
         done={false}
-        action={<StepButton label={busy === "export" ? "Exporting..." : "Export to Unity folder"} onClick={exportGame} disabled={busy !== null} />}
+        action={<StepButton label={busy === "export" ? "Exporting..." : `Export to ${engine} folder`} onClick={exportGame} disabled={busy !== null} />}
       >
         {exportReport && <ExportSummary report={exportReport} />}
       </StepBox>
