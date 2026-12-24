@@ -40,7 +40,9 @@ const CATEGORY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 const HEX_COLOUR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 const DIMENSIONS = ["2D", "3D"];
-const PIPELINES = ["URP", "HDRP", "BuiltIn"];
+// "Unreal" is for a game in Unreal Engine (FRG-141). The others are the render pipelines of Unity.
+export const UNREAL = "Unreal";
+const PIPELINES = ["URP", "HDRP", "BuiltIn", UNREAL];
 const SOURCES = ["forge", "external"];
 const NEEDS = ["rigging", "animation", "transparent_bg", "tiling"];
 
@@ -272,7 +274,7 @@ function checkGame(value: unknown, errors: string[]): GamePlan["game"] | null {
 
   let pipeline = "";
   if (typeof value.pipeline !== "string" || !PIPELINES.includes(value.pipeline)) {
-    errors.push(`${prefix}the pipeline must be "URP", "HDRP" or "BuiltIn".`);
+    errors.push(`${prefix}the pipeline must be "URP", "HDRP" or "BuiltIn" (Unity), or "Unreal".`);
   } else {
     pipeline = value.pipeline;
   }

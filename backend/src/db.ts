@@ -179,7 +179,7 @@ export type Game = {
   code: string; // 3 capital letters. Unique: no two games have the same code.
   name: string;
   dimension: string; // "2D" or "3D"
-  pipeline: string; // "URP", "HDRP" or "BuiltIn"
+  pipeline: string; // "URP", "HDRP" or "BuiltIn" (Unity), or "Unreal" (FRG-141)
   style: string;
   palette: string[];
   fileName: string | null;
